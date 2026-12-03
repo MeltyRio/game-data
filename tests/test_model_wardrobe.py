@@ -272,19 +272,40 @@ class WardrobeAssets(unittest.TestCase):
         self.assertEqual(path.read_bytes(), data)
         self.assertEqual(after['animations'], before['animations'])
 
-    def test_missing_exact_mesh_is_empty_and_alternative_context_is_not_invented(self):
+    def test_missing_exact_mesh_is_empty(self):
         from game_data.model_gen.wardrobe import interactive_wardrobe
         self.prepare_wardrobe()
         resolved = resolve_wardrobe(self.objects['Pony']['Synthetic_Flag'], self.objects)['provenance']
         names = ['flag', 'body0', 'body1', 'mane0', 'tail0', 'uncontrolled_trim']
-        profile = interactive_wardrobe(resolved, names)
+        profile = interactive_wardrobe(resolved, names, [])
         self.assertEqual(profile['parts']['tail1']['meshes'], [])
         self.assertEqual(profile['sets']['Synthetic_Outfit'], {'Body':'body1'})
-        resolved['alternative_only_sets'] = ['Synthetic_Outfit']
-        profile = interactive_wardrobe(resolved, names)
+
+    def test_alternative_only_outfit_follows_the_selected_display_model(self):
+        self.prepare_wardrobe()
+        self.objects['PonySet']['Synthetic_Outfit']['PonySet']['IsOnlyAlternativeMesh'] = True
+        (self.native/'alternate.rk').write_bytes((self.native/'wardrobe.rk').read_bytes())
+        targets = {'Synthetic_Flag', 'Synthetic_Outfit'}
+
+        report = self.generate(public_identities=targets)
+        wardrobe = report['identities']['Synthetic_Flag']['selection']['wardrobe']
+        self.assertIn('Synthetic_Outfit', wardrobe['interactive_exclusions'])
+        row = self.catalogue()['models']['Synthetic_Flag']
+        profile = document((self.dist/row['wardrobe']['path']).read_bytes())['extras']['atpWardrobe']
         self.assertNotIn('Synthetic_Outfit', profile['sets'])
         self.assertNotIn('body1', profile['parts'])
         self.assertNotIn('tail1', profile['parts'])
+
+        with patch.dict('game_data.model_associations.DISPLAY_MODELS', {'Synthetic_Flag': 'alternate'}):
+            report = self.generate(public_identities=targets)
+        self.assertNotIn('interactive_exclusions', report['identities']['Synthetic_Flag']['selection']['wardrobe'])
+        models = self.catalogue()['models']
+        row = models['Synthetic_Flag']
+        self.assertEqual(row['animations'], models['Synthetic_Outfit']['animations'])
+        profile = document((self.dist/row['wardrobe']['path']).read_bytes())['extras']['atpWardrobe']
+        self.assertEqual(profile['sets']['Synthetic_Outfit'], {'Body': 'body1'})
+        self.assertEqual(profile['parts']['body1']['meshes'], [2])
+        self.assertEqual(profile['parts']['tail1']['meshes'], [5])
 
     def test_eye_or_prop_overlap_disables_only_optional_wardrobe(self):
         self.prepare_wardrobe()

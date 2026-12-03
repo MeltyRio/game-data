@@ -204,15 +204,12 @@ def _mesh_visibility(parts, selected: dict[str, str]) -> dict[str, bool]:
     return visibility
 
 
-def interactive_wardrobe(resolved: dict, mesh_names: list[str]) -> dict:
+def interactive_wardrobe(resolved: dict, mesh_names: list[str], excluded: list[str]) -> dict:
     """Project the already resolved owner's wardrobe onto exact RK indices.
 
     Only direct Parts become choices; linked-only parts remain dependencies.
     An absent exact mesh is an explicit empty appearance, not a guessed mesh.
-    Alternative-only sets need a verified actor context and stay out of this
-    ordinary pony-page wardrobe. Existing complete-outfit previews are separate.
     """
-    excluded = set(resolved['alternative_only_sets'])
     sets = {sid: slots for sid, slots in resolved['sets'].items() if sid not in excluded}
     if resolved['default_set'] not in sets:
         _fail('alternative_default_wardrobe_unverified', 'Default wardrobe requires an alternative actor context')

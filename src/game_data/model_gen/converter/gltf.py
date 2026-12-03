@@ -130,6 +130,8 @@ def model_glb(model: Model) -> bytes:
             require(isinstance(initial, (int, float)) and not isinstance(initial, bool) and np.isfinite(initial),
                     'Invalid native hair UV offset')
             material = g.document['materials'][-1]
+            if mane_version := row.get('native_mane'):
+                material['extras']['atpNativeMane'] = mane_version
             texture = material['pbrMetallicRoughness']['baseColorTexture']
             texture['extensions'] = {'KHR_texture_transform': {'offset': [0, -initial]}}
             texture_transform = True

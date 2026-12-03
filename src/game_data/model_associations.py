@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from luna_kit.gameobjectdata import GameObject, GameObjectData
 
 
-# Native TwilightPrincess_3_Transformation uses this model after gaining wings.
+# These display models are verified native ObjectSetAltMesh selections.
+# TwilightPrincess_3_Transformation selects the winged model.
 # Keep the original declaration for its controller and animation-library context.
 DISPLAY_MODELS = {'Pony_Twilight_Sparkle': 'pony_type01_twilightprincess_lod1'}
 

@@ -37,6 +37,13 @@ if TYPE_CHECKING:
 
 LUNA_DEPENDENCY = "game-data uv.lock: luna-kit"
 MAX_NATIVE_JOINT_FRAME_SAMPLES = 1_000_000
+HAIR_PROGRAM_FILES = ("rkponyhair0.rkvs", "rkponyhair0.rkps")
+HAIR_FRAGMENT_SHA256 = "46252eb384742e94e2824584270d3e2c2952b4fc9d0c35144624d7b797922052"
+# The old and new programs share both their material name and fragment bytes.
+HAIR_PROGRAM_VERSIONS = {
+    ("950c260da3e44d07ca0c4947537fa5083e060c614e6be69da585b5bc72911221", HAIR_FRAGMENT_SHA256): 0,
+    ("2d6c202e90deba59b17526797d09cb9497c2f208b21d7e43b5812f86f67be7d2", HAIR_FRAGMENT_SHA256): 1,
+}
 
 
 class NativeInputError(ValueError):
@@ -164,6 +171,26 @@ def _hair_material(folder: Path, fields: dict[str, str], controller: dict[str, f
         result["clock"] = {"version": 1, "initial": _vector_x(first_fields, cpu=True),
                            "speed": speed, "min": lower, "max": upper}
     return result, [first_path], first_path.name
+
+
+def _hair_program(folder: Path, bone_count: int) -> tuple[dict, list[Path], int | None]:
+    hashes, paths = {}, []
+    for name in HAIR_PROGRAM_FILES:
+        if not (folder / name).is_file():
+            continue
+        path = _sibling(folder, name)
+        with path.open('rb') as program:
+            hashes[name] = hashlib.file_digest(program, 'sha256').hexdigest()
+        paths.append(path)
+    version = HAIR_PROGRAM_VERSIONS.get(tuple(hashes.values()))
+    if len(hashes) != len(HAIR_PROGRAM_FILES):
+        status = 'missing'
+    elif version == 1 and bone_count <= 15:
+        status = 'unverified-bone-layout'
+        version = None
+    else:
+        status = {0: 'uv-only', 1: 'deformation-v1'}.get(version, 'unverified')
+    return {'status': status, 'sha256': hashes}, paths, version
 
 
 def _remove_collapsed_zero_weight_triangles(
@@ -404,6 +431,7 @@ def load_native(
     dependencies.extend(extra_event_files)
     materials, material_ids, primitives = [], {}, []
     material_sources = []
+    hair_program, mane_version = None, None
     for native_mesh_index, mesh in enumerate(model.meshes):
         if native_mesh_index not in retained_indices:
             continue
@@ -433,9 +461,12 @@ def load_native(
                 hair_uv, sources, first_material = _hair_material(
                     rkm_path.parent, raw_fields, user_vector, model.materials[0].name)
                 dependencies.extend(sources)
+                if hair_program is None:
+                    hair_program, program_files, mane_version = _hair_program(rk_path.parent, len(model.bones))
+                    dependencies.extend(program_files)
                 material_sources[-1].update(shader_rule="native-user-vector-uv-offset",
                                             clock_source_material=first_material,
-                                            user_vector=dict(user_vector))
+                                            user_vector=dict(user_vector), hair_program=hair_program)
             elif resolved_shader == "rkshader_horn":
                 if any(name.startswith("UserVector") for name in raw_fields):
                     raise NativeInputError("Explicit native horn UserVector requires its controller")
@@ -497,6 +528,8 @@ def load_native(
                 materials[-1]["native_horn_default_discard"] = True
             if hair_uv is not None:
                 materials[-1]["native_hair_uv"] = hair_uv
+                if mane_version:
+                    materials[-1]["native_mane"] = mane_version
                 if "clock" in hair_uv:
                     materials[-1]["native_hair_clock_source"] = first_material
             dependencies.extend(([rkm_path] if has_rkm else []) + texture_dependencies)

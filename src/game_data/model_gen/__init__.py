@@ -12,7 +12,7 @@ from .converter.animation_cache import AnimationCache
 from .converter.texture_cache import TextureCache
 from xml.etree import ElementTree as ET
 
-from ..model_associations import discover_associations, write_association_report
+from ..model_associations import DISPLAY_MODELS, discover_associations, write_association_report
 from ..model_catalogue import compact_animations
 from ..model_paths import asset_digest, is_asset_path, model_path
 from .converter import ConversionError
@@ -213,11 +213,11 @@ def generate_models(native_objects: GameObjectData, extracted_dir: str | Path, d
                     wardrobe_profile = None
                     if category == 'Pony' and wardrobe:
                         try:
-                            wardrobe_profile = interactive_wardrobe(wardrobe, report['models'][model_name]['meshes'])
-                            if wardrobe['alternative_only_sets']:
+                            excluded = [] if identity in DISPLAY_MODELS else wardrobe['alternative_only_sets']
+                            wardrobe_profile = interactive_wardrobe(wardrobe, report['models'][model_name]['meshes'], excluded)
+                            if excluded:
                                 wardrobe['interactive_exclusions'] = {
-                                    sid: 'alternative actor context is not verified'
-                                    for sid in wardrobe['alternative_only_sets']}
+                                    sid: 'alternative actor context is not verified' for sid in excluded}
                         except WardrobeError as error:
                             wardrobe['interactive_unavailable'] = str(error)
                     base_selection = selection

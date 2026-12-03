@@ -1249,6 +1249,17 @@ class Transformer:
                             pony.costumes.append(subset)
                         costumes[subset].pony = costume.pony
         
+        # SubSets includes the parent. Keep the native group order without
+        # adding variants assigned only to a different pony.
+        for pony in self.game_data.game_objects.pony.objects.values():
+            registered = set(pony.costumes)
+            pony.costumes = list(dict.fromkeys(
+                member
+                for outfit in pony.costumes
+                for member in costumes[outfit].subsets or [outfit]
+                if member in registered
+            ))
+
         for costume in costumes.values():
             if not costume.pony:
                 costume.tags.append('unused')

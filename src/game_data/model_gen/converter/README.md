@@ -256,11 +256,11 @@ to ordinary `rkshader`; special-shader zero-weight triangles remain unsupported.
 
 ## Reviewed native material controls
 
-The following rules were verified against the 11.4.3c / 1143002 native client
-and shader sources. RKM shader names select these implemented material behaviors;
-conversion does not load or execute shader source files. Unknown shaders and
-unsupported controls remain errors; future shader semantics are not automatically
-supported.
+The material rules below were verified against the 11.4.3c / 1143002 client
+and shader sources, with an additional 11.6.0.2 hair profile. RKM shader names
+select material behaviors. The converter fingerprints the hair programs from
+the existing extraction and never executes them. Unknown RKM shaders and
+unsupported controls remain errors.
 
 For `rkshader_horn`, an undeclared native GPU UserVector is zero. The reviewed
 fragment shader discards every pixel when x < .001. With no explicit RKM vector,
@@ -285,6 +285,14 @@ the CPU clock source: its reviewed shader does not consume this vector, so its
 exported material stays unchanged. Unknown first-material shaders are rejected.
 Only absent vectors and the observed `UserVector0_0` scalar encoding are supported.
 Explicit zero speed preserves the static authored offset and needs no clock.
+
+For the 11.6.0.2 hair program, the reviewed vertex and fragment SHA-256 pair
+enables optional `extras.atpNativeMane: 1` when the RK contains the program's
+bone indices 13 and 15. The viewer can use the existing raw skin attributes
+and UV phase for pre-skin deformation. The fingerprints and recognition status
+stay in the private source report. Legacy, missing and unverified pairs retain
+the UV path. Changes that enable or disable this extra refresh the model digest
+without invalidating independent texture or skeletal animation caches.
 
 Clock metadata is also retained in private `provenance.material_uv_clock`. A
 clock-bearing bundle uses catalogue schema2 so a previous client cannot silently
@@ -365,8 +373,11 @@ part ID to `{slot, meshes, linked?}`, where `meshes` are original RK mesh indice
 and `linked` is the one native LinkedPart ID. Empty mesh arrays preserve exact
 missing-name/empty appearances. Only IDs directly listed in `sets` are selectable
 parts; linked-only parts are dependencies. An omitted set slot requests no change.
-Alternative-only sets are excluded from this ordinary context with private
-diagnostics; their existing standalone previews remain available.
+Alternative-only sets are available when the viewer uses the owner's reviewed
+native alternate mesh. For example, Twilight's transformation selects the
+winged model, so her wardrobe includes Masked Princess Twilight Sparkle.
+The original model can contain identically named parts. Mesh names alone do
+not establish the active appearance. Standalone outfit previews are unchanged.
 
 The GLB retains shared eyes/props and their existing `atpInteractions` profile.
 Hidden clothing uses the same `hiddenNodes` adoption mechanism; consumers must

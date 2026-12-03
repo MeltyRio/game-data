@@ -380,8 +380,8 @@ CPU-skinning implementation, and does not extend to special shaders.
 ### Bounded special materials
 
 Two additional source-verified behaviors are selected by RKM shader name.
-Shader source files are not conversion inputs; arbitrary shaders and future
-semantic changes are not automatically supported.
+Shader files are never executed during conversion. The reviewed hair program
+pair is recognized from the existing extractor output.
 For `rkshader_horn`, an undeclared native UserVector binds GPU zero and its fragment
 shader discards every fragment. The converter preserves the geometry but emits
 standard glTF MASK with zero base alpha, which also prevents depth writes. An
@@ -396,6 +396,9 @@ resets to RangeMin only when greater than RangeMax. The viewer must tick it whil
 resting and pause it when hidden. Speed zero retains the static authored offset.
 Only the verified scalar encoding and exact native UserVector fields are accepted;
 ordinary materials are not replaced or visually animated by this clock.
+The reviewed 11.6.0.2 vertex and fragment pair also enables `atpNativeMane: 1`
+for compatible RK bones. The viewer uses the same phase for pre-skin deformation.
+The original program bytes remain in the native extraction.
 
 ## Outputs, failures and publication
 
@@ -700,11 +703,12 @@ keep them private and do not sync a partial review directory to production.
 
 ### Native component skin weights
 
-Native weights need not sum to one. Conversion retains Luna's original components
-and bone indices in `_NATIVE_WEIGHTS` / `_NATIVE_JOINTS`; a separate normalized
-standard pair satisfies glTF transport requirements. ATP uses that normalized
-`JOINTS_0` / `WEIGHTS_0` pair for both CPU and GPU rendering, including wardrobes
-and additional actors. Client GLB downloads retain both pairs but use the standard
-pair, as ordinary glTF importers do. The custom attributes preserve source data
-without restoring native underweight deformation. Animation binding and visibility
-v2 retain their existing contracts.
+Native weights need not sum to one. Conversion retains Luna's original
+components and bone indices in `_NATIVE_WEIGHTS` and `_NATIVE_JOINTS`. A separate
+normalized `WEIGHTS_0` and `JOINTS_0` pair serves standard glTF importers, ATP's
+CPU skinning, and ordinary GPU skinning. Materials marked `atpNativeMane: 1`
+use the raw pair for pre-skin hair deformation and GPU skinning in ATP.
+
+Client GLB downloads retain both weight pairs and the standard skeletal
+animation. The real-time hair deformation and UV clock are preview features.
+Animation binding and visibility v2 retain their existing contracts.

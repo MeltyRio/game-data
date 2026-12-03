@@ -16,7 +16,7 @@ from game_data.model_gen.converter import from_native, model_glb
 from game_data.model_gen.converter.native import NativeInputError, load_native
 
 
-def fixture(folder):
+def fixture(folder, *, bone_count=1):
     def text(value):
         return value.encode().ljust(64, b'\0')
     parts = [
@@ -24,7 +24,9 @@ def fixture(folder):
         (2, 1, text('body')),
         (3, 3, b''.join(struct.pack('<5f', *vertex) for vertex in [(0, 0, 0, 0, 0), (1, 0, 0, 1, 0), (0, 1, 0, 0, 1)])),
         (4, 3, struct.pack('<3H', 0, 1, 2)),
-        (7, 1, struct.pack('<3i', -1, 0, 0) + np.eye(4, dtype='<f4').tobytes() + text('root')),
+        (7, bone_count, b''.join(struct.pack('<3i', -1 if index == 0 else 0, index, 0)
+                                 + np.eye(4, dtype='<f4').tobytes() + text(f'bone{index}' if index else 'root')
+                                 for index in range(bone_count))),
         (13, 1, struct.pack('<H2B', 1026, 12, 0)),
         (16, 1, text('body')),
         (17, 3, struct.pack('<4B4H', 0, 0, 0, 0, 65535, 0, 0, 0) * 3),
@@ -38,8 +40,8 @@ def fixture(folder):
         offset += len(data)
     rk = struct.pack('<8sII64s', b'RKFORMAT', 5, 2, text('tiny')) + b''.join(entries).ljust(24 * 16, b'\0') + body
     (folder / 'tiny.rk').write_bytes(rk)
-    anim = struct.pack('<8sII64sIII', b'RKFORMAT', 5, 2, text('tiny'), 1, 3, 4)
-    anim += b''.join(struct.pack('<3hh3b', x, 0, 0, 32767, 0, 0, 0) for x in (0, 32, 64))
+    anim = struct.pack('<8sII64sIII', b'RKFORMAT', 5, 2, text('tiny'), bone_count, 3, 4)
+    anim += b''.join(struct.pack('<3hh3b', x, 0, 0, 32767, 0, 0, 0) * bone_count for x in (0, 32, 64))
     (folder / 'tiny.anim').write_bytes(anim)
     (folder / 'tiny.xml').write_text('<?xml version="1.0"?><MeshList/><AnimationList/>')
     (folder / 'tiny.csv').write_text('rest,0,0,15\nmove,0,2,15\nmove,0,2,15\n')
