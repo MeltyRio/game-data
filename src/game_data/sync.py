@@ -128,7 +128,11 @@ def upload_single_file(
     file_data = filepath.read_bytes()
     content_type, _ = mimetypes.guess_type(filepath)
 
-    cache_control = 'max-age=2592000'
+    cache_control = 'public, max-age=604800, stale-while-revalidate=604800'
+
+    if content_type == 'application/json':
+        cache_control = 'public, max-age=172800, stale-while-revalidate=604800'
+
 
     return upload_file(
         client = client,
