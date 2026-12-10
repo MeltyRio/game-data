@@ -206,6 +206,7 @@ class PathType(GenericObjectType):
     location: Location = "UNKNOWN"
     sprite: str = ""
     is_eraser: bool = False
+    permit_id: str = ''
 
 
 class BoosterType(GenericObjectType):
