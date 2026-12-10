@@ -197,6 +197,7 @@ class ThemeType(GenericObjectType):
     season: str = ""
     shop_bonus: int = 0
     quest: str = ""
+    music: str = ''
     texture_suffix: str = ""
 
 
