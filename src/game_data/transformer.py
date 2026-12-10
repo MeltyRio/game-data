@@ -933,6 +933,7 @@ class Transformer:
                     index = index,
                     id = path.id,
                     name = self.translate_string(path.get('Name', {}).get('Unlocal', path.id)),
+                    is_eraser = path.get('Special', {}).get('IsPathEraser', False),
                     image = {},
                 )
                 

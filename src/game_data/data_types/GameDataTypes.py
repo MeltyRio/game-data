@@ -205,6 +205,7 @@ class PathType(GenericObjectType):
     category: Literal["path"] = "path"
     location: Location = "UNKNOWN"
     sprite: str = ""
+    is_eraser: bool = False
 
 
 class BoosterType(GenericObjectType):
