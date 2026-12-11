@@ -51,6 +51,24 @@ class ModelGeneration(unittest.TestCase):
         return model_gen.generate_models(self.objects, self.native, self.dist, self.report,
             campaign=kwargs.pop('campaign', self.campaign), **kwargs)
 
+    def test_missing_princess_artwork_preserves_the_model_and_action(self):
+        pony = self.objects['Pony']['Synthetic_Flag']
+        pony['AI'] = {'Special_AI': 2}
+        anim = bytearray((self.native/'flag.anim').read_bytes())
+        anim.extend(anim[92:])
+        struct.pack_into('<I', anim, 84, 92)
+        (self.native/'flag.anim').write_bytes(anim)
+        (self.native/'flag.csv').write_text('gen_interact_centre_01,0,91,15\n')
+        # This source set has a valid callback but no shared reward artwork.
+        (self.native/'global_defines.xml').write_text('<Game><Princess SpawnRewardCount="1"/></Game>')
+        self.objects['Consumable'] = {'Consumable_Shard_Loyalty': {
+            'Graphic': {'Sprite': 'absent', 'Frame': 'shard', 'Scale': 1}}}
+        report = self.generate()
+        model = self.catalogue()['models']['Synthetic_Flag']
+        self.assertIn('gen_interact_centre_01', [clip['id'] for clip in model['animations']])
+        self.assertNotIn('princessReward', model)
+        self.assertIn('absent.sprite', report['generation']['princess_reward_unavailable'])
+
     def catalogue(self):
         catalogue = json.loads((self.dist/'models_3d.json').read_text())
         assets = animation_assets(catalogue)
@@ -503,6 +521,19 @@ class ModelGeneration(unittest.TestCase):
         self.assertEqual(report['generation']['asset_count'], len(unique))
         self.assertEqual(len(list((self.dist/'models/3d').rglob('*.glb'))), len(unique))
 
+
+    def test_motion_root_ordinal_follows_the_selected_native_owner(self):
+        self.prepare_wardrobe()
+        self.objects['Pony']['Synthetic_Flag']['Model']['RootBone'] = 'flag'
+        self.objects['Pony']['Synthetic_Unrelated']['Model']['RootBone'] = 'root'
+        self.generate(public_identities={'Synthetic_Flag', 'Synthetic_Outfit', 'Synthetic_Unrelated'})
+        models = self.catalogue()['models']
+        self.assertEqual(models['Synthetic_Flag']['motionRoot'], 1)
+        self.assertEqual(models['Synthetic_Outfit']['motionRoot'], 1)
+        self.assertEqual(models['Synthetic_Unrelated']['motionRoot'], 0)
+        self.objects['Pony']['Synthetic_Flag']['Model']['RootBone'] = 'absent'
+        self.generate(public_identities={'Synthetic_Flag'})
+        self.assertNotIn('motionRoot', self.catalogue()['models']['Synthetic_Flag'])
 
     def test_real_ponyset_glb_keeps_identity_and_applies_linked_slot_over_defaults(self):
         self.prepare_wardrobe()

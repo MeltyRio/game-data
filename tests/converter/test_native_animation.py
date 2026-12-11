@@ -24,18 +24,31 @@ class AnimationFormatTests(unittest.TestCase):
                           header.frame_count, header.frame_type), (5, 2, 1, 1, 0))
         with self.assertRaisesRegex(ValueError, 'Non-finite'):
             read_animation(self.path)
+    def test_version_labels_preserve_decoded_native_layout(self):
+        self.write(4, struct.pack('<3hh3b', 32, -16, 8, 32767, 0, 0, 0), frames=1)
+        original = read_animation(self.path)
+        raw = bytearray(self.path.read_bytes())
+        for version in [(5, 3), (6, 2)]:
+            with self.subTest(version=version):
+                struct.pack_into('<II', raw, 8, *version)
+                self.path.write_bytes(raw)
+                actual = read_animation(self.path)
+                self.assertEqual((actual.header.version_major, actual.header.version_minor), version)
+                np.testing.assert_array_equal(actual.translations, original.translations)
+                np.testing.assert_array_equal(actual.rotations_xyzw, original.rotations_xyzw)
+
     def test_both_readers_reject_unsupported_or_inconsistent_layouts(self):
         self.write(4, struct.pack('<3hh3b', 0, 0, 0, 32767, 0, 0, 0), frames=1)
         valid = self.path.read_bytes()
         invalid = {'short_header': valid[:91], 'bad_magic': b'BROKEN!!' + valid[8:],
                    'short_payload': valid[:-1], 'trailing_byte': valid + b'\0'}
-        for label, offset, value in [('major', 8, 6), ('minor', 12, 3), ('no_bones', 80, 0),
+        for label, offset, value in [('no_bones', 80, 0),
                                      ('no_frames', 84, 0), ('unknown_type', 88, 99)]:
             raw = bytearray(valid)
             struct.pack_into('<I', raw, offset, value)
             invalid[label] = raw[:92] if label in ('no_bones', 'no_frames') else raw
-        invalid['type2'] = valid[:88] + struct.pack('<I7h', 2, 0, 0, 0, 32767, 0, 0, 0)
-        invalid['type3'] = valid[:88] + struct.pack('<I4f3b', 3, 0, 0, 0, 1, 0, 0, 0)
+        invalid['short_type2'] = valid[:88] + struct.pack('<I6h', 2, 0, 0, 0, 32767, 0, 0)
+        invalid['short_type3'] = valid[:88] + struct.pack('<I4f2b', 3, 0, 0, 0, 1, 0, 0)
         for label, raw in invalid.items():
             self.path.write_bytes(raw)
             for reader in (read_animation_header, read_animation):
@@ -54,6 +67,11 @@ class AnimationFormatTests(unittest.TestCase):
         result = read_animation(self.path)
         np.testing.assert_array_equal(result.translations[:, 0], [[-32.75, .5, 1200.125], [5, -9, 1]])
         np.testing.assert_array_equal(result.rotations_xyzw[:, 0], [[1, 0, 0, 0], [0, 0, 0, -1]])
+
+    def test_zero_quaternion_cannot_supply_a_native_rotation(self):
+        self.write(0, struct.pack('<8f', 0, 0, 0, 0, 0, 0, 0, 1), frames=1)
+        with self.assertRaisesRegex(ValueError, 'Degenerate'):
+            read_animation(self.path)
     def test_type4_matches_pinned_public_reader_without_csv_side_effects(self):
         from luna_kit.model import Anim
         self.write(4, struct.pack('<3hh3b', -300, 200, 100, 23169, 0, 0, 89) + struct.pack('<3hh3b', 3, -7, 9, -32767, 0, 0, 0))

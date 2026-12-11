@@ -16,7 +16,7 @@ from .converter.animation_cache import AnimationCache
 from .converter.texture_cache import TextureCache
 from xml.etree import ElementTree as ET
 
-from ..model_associations import DISPLAY_MODELS, discover_associations, write_association_report
+from ..model_associations import discover_associations, write_association_report
 from ..model_catalogue import compact_animations
 from ..model_paths import asset_digest, is_asset_path, model_path
 from .converter import ConversionError
@@ -25,7 +25,8 @@ from .converter.native import NativeInputError, load_model, read_model_mesh_name
 from .selection import SelectionError, index_event_files, resolve_outfit_eye_owner, select_native_view
 from .interactions import InteractionError, prepare_interactions, resolve_eye_meshes
 from .native_emitter import load_native_emitter
-from .additional import prepare_additional_actor, attach_additional_actor
+from .princess_reward import RewardSourceError, attach_princess_rewards
+from .additional import prepare_additional_actor, attach_additional_actor, native_root_ordinal
 from .wardrobe import WardrobeError, interactive_wardrobe
 
 
@@ -155,6 +156,11 @@ def generate_models(native_objects: GameObjectData, extracted_dir: str | Path, d
                 stats = animation_cache.stats
                 hits = stats['memory_hits'] + stats['disk_hits'] + stats['remote_hits']
                 progress.update(task, advance=len(rows), cache=f"clips: {stats['compiled']} compiled / {hits} reused")
+            try:
+                attach_princess_rewards(native_objects, models, folder, stage, stage)
+            except RewardSourceError as error:
+                report['generation']['princess_reward_unavailable'] = str(error)
+                console.print('Princess reward unavailable:', str(error), markup=False)
             referenced = {p.relative_to(stage).as_posix() for p in (stage/'models/3d').rglob('*.glb')}
             report['generation']['cache'] = {
                 'animations': dict(animation_cache.stats),
@@ -320,7 +326,7 @@ class _Converter:
             wardrobe_profile = None
             if category == 'Pony' and wardrobe:
                 try:
-                    excluded = [] if identity in DISPLAY_MODELS else wardrobe['alternative_only_sets']
+                    excluded = [] if association.get('display_scene') else wardrobe['alternative_only_sets']
                     wardrobe_profile = interactive_wardrobe(wardrobe, report['models'][model_name]['meshes'], excluded)
                     if excluded:
                         wardrobe['interactive_exclusions'] = {
@@ -383,6 +389,9 @@ class _Converter:
             # Output writes below remain fatal.
             source_complete = True
             model_row = bundle.catalogue['models'][identity]
+            motion_root = native_root_ordinal([bone.name for bone in rk_model.bones], obj.get('Model', {}).get('RootBone'))
+            if motion_root is not None:
+                model_row['motionRoot'] = motion_root
             if 'preferred_animations' in selection:
                 available = {clip['id'] for clip in model_row['animations']}
                 model_row['preferredAnimations'] = [name for name in selection['preferred_animations']

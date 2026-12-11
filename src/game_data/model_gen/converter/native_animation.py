@@ -1,4 +1,4 @@
-"""Adapt Luna's decoded ANIM frames to the converter's RK 5.2 contract.
+"""Adapt Luna's decoded ANIM frames to the converter's supported record layouts.
 
 The Luna revision is resolved in game-data's uv.lock. Format limits and
 quaternion validity remain converter policy; binary decoding belongs to Luna.
@@ -13,7 +13,7 @@ from luna_kit.model import Anim
 from luna_kit.model.anim import Header
 
 NATIVE_POSITION_SCALE = 0.031250953674316406
-RECORD_BYTES = {0: 32, 1: 22, 4: 11}
+RECORD_BYTES = {0: 32, 1: 22, 2: 14, 3: 19, 4: 11}
 
 
 class NativeClip(TypedDict):
@@ -41,7 +41,7 @@ def read_animation_header(path: str | Path) -> Header:
         raise ValueError('Truncated animation header')
     header = Header.from_packed(raw)
     major, minor, kind = header.version_major, header.version_minor, header.frame_type
-    if header.magic != b'RKFORMAT' or (major, minor) != (5, 2) or kind not in RECORD_BYTES:
+    if header.magic != b'RKFORMAT' or kind not in RECORD_BYTES:
         raise ValueError(f'Unsupported animation format: {major}.{minor} / type {kind}')
     if (not header.bone_count or not header.frame_count or
             path.stat().st_size != size + header.bone_count * header.frame_count * RECORD_BYTES[kind]):
@@ -57,7 +57,7 @@ def read_animation(path: str | Path) -> NativeAnimation:
         frames = Anim(stream).raw_frames
     translations = frames['position'].copy()
     rotations = frames['quaternion'][..., [1, 2, 3, 0]]  # WXYZ to XYZW.
-    if np.any(np.linalg.norm(rotations, axis=-1) <= .5):
+    if np.any(np.all(rotations == 0, axis=-1)):
         raise ValueError('Degenerate native animation quaternion')
     # Clip and rest poses share these frame arrays; keep slices read-only.
     translations.flags.writeable = False

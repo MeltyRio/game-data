@@ -33,11 +33,14 @@ def particle():
 
 class NativeEmitterTests(unittest.TestCase):
     def test_synthetic_values_are_preserved_not_replaced_by_game_constants(self):
-        name, result = parse_dizzy_particle(ET.tostring(particle()))
+        source = particle()
+        source.find('Min/Delta0/Position').set('x', '-4750')
+        source.find('Timing').set('ParticleCount', '129')
+        name, result = parse_dizzy_particle(ET.tostring(source))
         self.assertEqual(name, 'synthetic')
-        self.assertEqual(result['count'], 3)
+        self.assertEqual(result['count'], 129)
         self.assertEqual(result['lifetime'], 3)
-        self.assertEqual(result['min'][0][:3], [-1, -1, 0])
+        self.assertEqual(result['min'][0][:3], [-4750, -1, 0])
         self.assertEqual(result['positionModes'], [5, 6, 6])
         self.assertEqual(result['portions'], [0, 1, 2])
 
@@ -51,12 +54,22 @@ class NativeEmitterTests(unittest.TestCase):
             lambda r: r.find('Min/Delta0/Colour').set('r', 'nan'),
             lambda r: r.find('Texture').set('u2', '-1'),
             lambda r: ET.SubElement(r, 'Controller'),
-            lambda r: r.find('Timing').set('ParticleCount', '129'),
+            lambda r: r.find('Timing').set('ParticleCount', '2147483648'),
+            lambda r: r.find('Timing').set('ParticleCount', '1.5'),
             lambda r: r.find('Min/Delta0').append(ET.Element('Offset')),
         ]:
             with self.subTest(mutate=mutate):
                 root = particle(); mutate(root)
                 with self.assertRaises(NativeInputError): parse_dizzy_particle(ET.tostring(root))
+
+    def test_named_fields_and_segments_can_be_reordered(self):
+        root = particle()
+        root.find('Timing').attrib.update(Lifetime='12', TimeWarp='5', SpeedMultiplier='6')
+        expected = parse_dizzy_particle(ET.tostring(root))
+        for node in root.iter():
+            node[:] = list(reversed(node))
+        self.assertEqual(parse_dizzy_particle(ET.tostring(root)), expected)
+        self.assertEqual(expected[1]['lifetime'], 12)
 
     def test_luna_material_and_synthetic_png_closure_and_private_sources(self):
         with tempfile.TemporaryDirectory() as temp:

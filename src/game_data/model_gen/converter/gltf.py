@@ -5,7 +5,7 @@ import struct
 import numpy as np
 from numpy.typing import ArrayLike
 from PIL import Image
-from .core import COORDINATE_SYSTEM, NATIVE_TO_GLTF, Model, Clip, Rig, gltf_positions, require, local_trs, pose_matrices
+from .core import COORDINATE_SYSTEM, NATIVE_TO_GLTF, ConversionError, Model, Clip, Rig, gltf_positions, require, local_trs, pose_matrices
 
 
 class GLB:
@@ -72,7 +72,7 @@ def model_glb(model: Model) -> bytes:
             and (model.weights.sum(axis=1) > 0).all(), 'Invalid skin weights')
     require(np.equal(model.joints, np.floor(model.joints)).all() and (model.joints >= 0).all() and (model.joints < bone_count).all(), 'Invalid joint indices')
     require(model.bind_global.shape == (bone_count,4,4) and np.isfinite(model.bind_global).all(), 'Invalid bind array')
-    require(np.allclose(model.bind_global[:,3,:], [0,0,0,1], atol=1e-6) and np.all(np.abs(np.linalg.det(model.bind_global)) > 1e-10), 'Invalid bind matrices')
+    require(np.allclose(model.bind_global[:,3,:], [0,0,0,1], atol=1e-6), 'Invalid bind matrices')
     # Native skinning can weight the same joint more than once. glTF requires
     # unique positive influences; summing them preserves the linear blend.
     joints, weights = model.joints.copy(), model.weights.copy()
@@ -88,12 +88,26 @@ def model_glb(model: Model) -> bytes:
     g.document['extras']['atpModel'] = {'identity': model.name, 'boneNames': model.rig.names}
     if model.wardrobe is not None:
         g.document['extras']['atpWardrobe'] = model.wardrobe
-    attributes = {'POSITION': g.accessor(gltf_positions(model.positions), 'VEC3', target=34962, bounds=True),
-                  'TEXCOORD_0': g.accessor(model.texcoords, 'VEC2', target=34962),
-                  'JOINTS_0': g.accessor(joints, 'VEC4', component=5123, target=34962),
-                  'WEIGHTS_0': g.accessor(weights, 'VEC4', target=34962),
-                  '_NATIVE_JOINTS': g.accessor(model.joints, 'VEC4', component=5123, target=34962),
-                  '_NATIVE_WEIGHTS': g.accessor(model.weights, 'VEC4', target=34962)}
+    positions = gltf_positions(model.positions)
+
+    def vertex_attributes(vertices: slice | np.ndarray) -> dict[str, int]:
+        standard_joints = joints[vertices]
+        native_joints = model.joints[vertices]
+        attributes = {
+            'POSITION': g.accessor(positions[vertices], 'VEC3', target=34962, bounds=True),
+            'TEXCOORD_0': g.accessor(model.texcoords[vertices], 'VEC2', target=34962),
+            'JOINTS_0': g.accessor(standard_joints, 'VEC4', component=5123, target=34962),
+            'WEIGHTS_0': g.accessor(weights[vertices], 'VEC4', target=34962),
+        }
+        if model.wardrobe is not None and np.array_equal(standard_joints, native_joints):
+            attributes['_NATIVE_JOINTS'] = attributes['JOINTS_0']
+        else:
+            attributes['_NATIVE_JOINTS'] = g.accessor(native_joints, 'VEC4', component=5123, target=34962)
+        # Three.js normalizes standard skin weights in place when it loads a mesh.
+        attributes['_NATIVE_WEIGHTS'] = g.accessor(model.weights[vertices], 'VEC4', target=34962)
+        return attributes
+
+    shared_attributes = vertex_attributes(slice(None)) if model.wardrobe is None else None
     g.document.update(materials=[], textures=[], images=[], samplers=[])
     texture_transform = False
     shared_clock = None
@@ -142,7 +156,7 @@ def model_glb(model: Model) -> bytes:
                 require(clock['version'] == 1 and not isinstance(clock['version'], bool) and
                         all(isinstance(clock[key], (int, float)) and not isinstance(clock[key], bool)
                             and np.isfinite(clock[key]) for key in ('initial', 'speed', 'min', 'max')) and
-                        clock['speed'] > 0 and clock['min'] <= clock['max'], 'Invalid native UV clock')
+                        clock['speed'] > 0, 'Invalid native UV clock')
                 require(shared_clock is None or shared_clock == clock, 'Conflicting native UV clocks')
                 shared_clock = clock
                 material['extras']['atpNativeUVClock'] = dict(clock)
@@ -161,14 +175,24 @@ def model_glb(model: Model) -> bytes:
         # Changing handedness makes RK's original triangle order front-facing in glTF.
         if not p.get('native_back_face', True):
             idx = idx[:, [0, 2, 1]]
-        accessor = g.accessor(idx.reshape(-1), 'SCALAR', component=5123 if count < 65536 else 5125, target=34963)
+        attributes, vertex_count = shared_attributes, count
+        if attributes is None:
+            # Three.js skins every vertex in each accessor when measuring a mesh,
+            # including vertices whose triangles belong only to other outfits.
+            vertices, idx = np.unique(idx.reshape(-1), return_inverse=True)
+            attributes = vertex_attributes(vertices.astype(np.intp, copy=False))
+            vertex_count = len(vertices)
+        accessor = g.accessor(idx.reshape(-1), 'SCALAR', component=5123 if vertex_count < 65536 else 5125, target=34963)
         provenance = {'nativeMeshName': p['name']}
         if 'native_mesh_index' in p: provenance['nativeMeshIndex'] = p['native_mesh_index']
         material_index = int(p['material'])
         primitives.append({'attributes': attributes, 'indices': accessor, 'material': material_index, 'mode': 4, 'extras': provenance})
     require(bool(primitives and model.materials), 'No visible geometry/materials')
     # glTF MAT4 accessors are column-major.
-    inverse = NATIVE_TO_GLTF @ np.linalg.inv(model.bind_global) @ NATIVE_TO_GLTF
+    try:
+        inverse = NATIVE_TO_GLTF @ np.linalg.inv(model.bind_global) @ NATIVE_TO_GLTF
+    except np.linalg.LinAlgError as error:
+        raise ConversionError('Singular bind matrix') from error
     columns = inverse.transpose(0, 2, 1).reshape(bone_count, 16)
     g.document['skins'] = [{'joints': list(range(1,bone_count+1)), 'inverseBindMatrices': g.accessor(columns,'MAT4'), 'skeleton': 0}]
     if model.interactions is None:

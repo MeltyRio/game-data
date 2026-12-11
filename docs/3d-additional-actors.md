@@ -170,9 +170,9 @@ revalidates the complete original CSV through the same shared parser under the
 native policy, without filtering rows or matching error-message text. Blank,
 malformed, duplicate and conflicting rows still prevent the whole child library
 from being accepted, because native playback chooses numeric indices. Original
-CSV order and duration remain intact. Export budgets are 10,000 declared frames
-per clip and 1,000,000 total joint-frame samples including rest, enforced before
-sample expansion. They are resource limits rather than native-format limits.
+CSV order and duration remain intact. The converter budgets 1,000,000 extra
+joint-frames across the selected clips for repeated samples beyond the ANIM
+boundary. In-range frames and the single rest sample consume no tail budget.
 
 The same-version native loader/sampler/clock chain is documented in the converter
 README. In the observed `bat_488502` library, the final `260..340` CSV clip has

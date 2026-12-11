@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 from game_data.model_gen.converter.native import NativeInputError, load_model, load_native, read_model_mesh_names
 from game_data.model_gen.converter.export import convert_native
 from native_fixture import write_fixture
@@ -136,6 +138,44 @@ class NativeBoundaryTests(unittest.TestCase):
         clip = bundle.catalogue['models']['Synthetic_Flag']['animations'][0]
         self.assertEqual(clip['duration'],81/15)
         self.assertEqual(before,{p.name:p.read_bytes() for p in self.folder.iterdir() if p.is_file()})
+
+    def test_native_clamp_charges_only_the_tail_of_a_source_backed_clip(self):
+        source = self.folder / 'flag.anim'
+        original = source.read_bytes()
+        header = bytearray(original[:92])
+        struct.pack_into('<I', header, 84, 10_001)
+        # Two joints with eight float32 components per joint and frame.
+        first, second = original[92:156], original[156:220]
+        source.write_bytes(header + first * 10_000 + second)
+        names = [f'action{i}' for i in range(50)]
+        rows = [f'{name},0,9999,15' for name in names]
+        self.csv.write_text('\n'.join(['rest,0,0,15', *rows, 'whole,0,10000,15', 'tail,0,10002,15']))
+        native = self.load([*names, 'whole', 'tail'], frame_boundary='native-clamp')
+        whole, tail = native['clips'][-2:]
+        self.assertTrue(np.shares_memory(whole['translations'], native['clips'][0]['translations']))
+        self.assertEqual(len(whole['translations']), 10_001)
+        self.assertEqual(len(tail['translations']), 10_003)
+        self.assertFalse(np.array_equal(whole['rotations_xyzw'][0], whole['rotations_xyzw'][-1]))
+        for key in ('translations', 'rotations_xyzw'):
+            np.testing.assert_array_equal(tail[key][-2:], whole[key][[-1, -1]])
+        declared = native['provenance']['native_frame_boundary']['clips']
+        self.assertEqual([row['clamped_samples'] for row in declared], [0] * 51 + [2])
+
+    def test_a_low_joint_count_can_repeat_more_than_10000_tail_frames(self):
+        self.csv.write_text('rest,0,0,15\ntail,46,10046,15\n')
+        tail = self.load(['tail'], frame_boundary='native-clamp')['clips'][0]
+        self.assertEqual(len(tail['translations']), 10_001)
+        np.testing.assert_array_equal(tail['translations'][0], tail['translations'][-1])
+
+    def test_only_selected_emitted_tails_count_toward_the_joint_frame_budget(self):
+        self.csv.write_text('rest,0,2000000000,15\nfirst,44,47,15\nsecond,45,46,15\n')
+        with patch('game_data.model_gen.converter.native.MAX_CLAMPED_JOINT_FRAMES', 4):
+            self.assertEqual(len(self.load(['first'], frame_boundary='native-clamp')['clips']), 1)
+            with self.assertRaisesRegex(NativeInputError, 'clamped joint-frame'):
+                self.load(['first', 'second'], frame_boundary='native-clamp')
+        self.csv.write_text('rest,0,0,15\ntail,46,2000000000,15\n')
+        with self.assertRaisesRegex(NativeInputError, 'clamped joint-frame'):
+            self.load(['tail'], frame_boundary='native-clamp')
 
 
 if __name__ == '__main__':

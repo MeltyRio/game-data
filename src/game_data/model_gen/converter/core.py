@@ -84,7 +84,7 @@ def pose_matrices(translations: ArrayLike, rotations: ArrayLike) -> NDArray[np.f
     require(t.shape[:-1] == q.shape[:-1] and t.shape[-1] == 3 and q.shape[-1] == 4, 'Invalid pose shape')
     require(np.isfinite(t).all() and np.isfinite(q).all(), 'Non-finite pose')
     lengths = np.linalg.norm(q, axis=-1, keepdims=True)
-    require(np.all(lengths > .5), 'Degenerate quaternion')
+    require(np.all(lengths > 0) and np.isfinite(lengths).all(), 'Degenerate quaternion')
     x, y, z, w = np.moveaxis(q / lengths, -1, 0)
     m = np.zeros((*t.shape[:-1], 4, 4))
     m[..., 0, 0] = 1 - 2*(y*y + z*z); m[..., 0, 1] = 2*(x*y-z*w); m[..., 0, 2] = 2*(x*z+y*w)

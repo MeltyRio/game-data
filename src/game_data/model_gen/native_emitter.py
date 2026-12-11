@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     from .converter.texture_cache import TextureCache
 
 DIZZY_EMITTER = 'mlp_arena_pony_defeat_02'
+# ParticleCount is a signed 32-bit field in the native particle template.
+MAX_PARTICLE_COUNT = (1 << 31) - 1
 
 
 def _check(condition: bool, message: str) -> None:
@@ -32,15 +34,24 @@ def _check(condition: bool, message: str) -> None:
         raise NativeInputError(message)
 
 
-def _node(node: ET.Element | None, tag: str, fields: list[str]) -> list[float]:
+def particle_children(node: ET.Element | None, *names: str) -> list[ET.Element]:
+    """Particle fields and numbered deltas are addressed by their XML names."""
+    if node is None:
+        raise NativeInputError('Missing native emitter section for ' + ', '.join(names))
+    children = {child.tag: child for child in node}
+    _check(len(node) == len(names) and children.keys() == set(names),
+           'Unsupported native emitter fields in ' + node.tag)
+    return [children[name] for name in names]
+
+
+def particle_values(node: ET.Element | None, tag: str, fields: list[str]) -> list[float]:
     _check(node is not None and node.tag == tag and not len(node)
            and set(node.attrib) == set(fields), 'Unsupported native emitter ' + tag)
     try:
         values = [float(node.attrib[key]) for key in fields]
     except ValueError as error:
         raise NativeInputError('Invalid native emitter number') from error
-    _check(all(math.isfinite(value) and abs(value) <= 4096 for value in values),
-           'Non-finite or excessive native emitter value')
+    _check(all(map(math.isfinite, values)), 'Non-finite native emitter value')
     return values
 
 
@@ -50,44 +61,39 @@ def parse_dizzy_particle(raw: bytes) -> tuple[str, dict]:
         root = ET.fromstring(raw)
     except ET.ParseError as error:
         raise NativeInputError('Malformed native emitter XML') from error
-    _check(root.tag == 'ParticleTemplate' and not root.attrib and
-           [node.tag for node in root] == ['Texture', 'Timing', 'Force', 'Min', 'Max'],
-           'Unsupported native emitter template')
-    texture = root.find('Texture')
-    _check(texture is not None and not len(texture) and
+    _check(root.tag == 'ParticleTemplate' and not root.attrib, 'Unsupported native emitter template')
+    texture, timing, force_node, minimum, maximum = particle_children(root, 'Texture', 'Timing', 'Force', 'Min', 'Max')
+    _check(not len(texture) and
            set(texture.attrib) == {'name', 'u1', 'v1', 'u2', 'v2'},
            'Unsupported native emitter texture')
     material = texture.get('name')
     _check(bool(material) and Path(material).name == material and '/' not in material and '\\' not in material,
            'Invalid native emitter material name')
     texture.attrib.pop('name')
-    uv = _node(texture, 'Texture', ['u1', 'v1', 'u2', 'v2'])
+    uv = particle_values(texture, 'Texture', ['u1', 'v1', 'u2', 'v2'])
     _check(all(0 <= n <= 1 for n in uv) and uv[0] < uv[2] and uv[1] < uv[3],
            'Invalid native emitter UV')
-    rate, lifetime, count, warp, speed = _node(root.find('Timing'), 'Timing',
+    rate, lifetime, count, warp, speed = particle_values(timing, 'Timing',
         ['EmissionRate', 'Lifetime', 'ParticleCount', 'TimeWarp', 'SpeedMultiplier'])
-    _check(rate == -1 and count.is_integer() and 0 < count <= 128 and
-           0 < lifetime <= 10 and 0 < warp <= 4 and 0 < speed <= 4,
+    _check(rate == -1 and count.is_integer() and 0 < count <= MAX_PARTICLE_COUNT and
+           lifetime > 0 and warp > 0 and speed > 0,
            'Unsupported native emitter timing')
-    force = _node(root.find('Force'), 'Force', ['x', 'y', 'z', 'w'])
+    force = particle_values(force_node, 'Force', ['x', 'y', 'z', 'w'])
     _check(force == [0, 0, 0, 0], 'Unreviewed dizzy emitter force')
     result = dict(rate=rate, count=int(count), lifetime=lifetime, timeWarp=warp,
                   speed=speed, force=force, uv=uv)
-    for side in ('Min', 'Max'):
-        parent = root.find(side)
-        _check(not parent.attrib and [node.tag for node in parent] == ['Delta0', 'Delta1', 'Delta2'],
-               'Unsupported native emitter segments')
+    for parent in (minimum, maximum):
+        side = parent.tag
+        _check(not parent.attrib, 'Unsupported native emitter segments')
         rows, portions, modes = [], [], []
-        for node in parent:
-            _check(not node.attrib and [child.tag for child in node] ==
-                   ['Position', 'Rotation', 'Colour', 'Size', 'Time'],
-                   'Unsupported native emitter segment fields')
-            xyz_mode = _node(node.find('Position'), 'Position', ['x', 'y', 'z', 's'])
+        for node in particle_children(parent, 'Delta0', 'Delta1', 'Delta2'):
+            _check(not node.attrib, 'Unsupported native emitter segment fields')
+            position, rotation, colour, size, time = particle_children(node, 'Position', 'Rotation', 'Colour', 'Size', 'Time')
+            xyz_mode = particle_values(position, 'Position', ['x', 'y', 'z', 's'])
             _check(xyz_mode[2] == 0, 'Unreviewed native emitter depth')
-            rows.append(xyz_mode[:3] + _node(node.find('Rotation'), 'Rotation', ['rot']) +
-                        _node(node.find('Colour'), 'Colour', ['r', 'g', 'b', 'a']) +
-                        _node(node.find('Size'), 'Size', ['x', 'y']))
-            portions.extend(_node(node.find('Time'), 'Time', ['portion']))
+            rows.append(xyz_mode[:3] + particle_values(rotation, 'Rotation', ['rot']) +
+                        particle_values(colour, 'Colour', list('rgba')) + particle_values(size, 'Size', ['x', 'y']))
+            portions.extend(particle_values(time, 'Time', ['portion']))
             modes.append(xyz_mode[3])
         _check(modes == [5, 6, 6] and portions[0] == 0 and all(x > 0 for x in portions[1:]),
                'Unreviewed dizzy emitter position/time profile')

@@ -27,6 +27,28 @@ def accessor(document, binary, index):
 
 
 class ExportTests(unittest.TestCase):
+    def test_wardrobe_reuses_equal_joint_indices_and_preserves_native_weights(self):
+        model, _ = fixture()
+        model.wardrobe = {'version': 1}
+        panel = model.primitives[0]
+        model.primitives = [{**panel, 'indices': np.array([[0, 2, 3]])},
+                            {**panel, 'indices': np.array([[0, 1, 2]])}]
+        # A nonzero joint in an unused slot survives only in the native attribute.
+        model.joints[1, 1] = 1
+        model.weights[1, 0] = .5
+        doc, binary = unpack(model_glb(model))
+        shared, distinct = [p['attributes'] for p in doc['meshes'][0]['primitives']]
+        self.assertEqual(shared['JOINTS_0'], shared['_NATIVE_JOINTS'])
+        self.assertNotEqual(distinct['JOINTS_0'], distinct['_NATIVE_JOINTS'])
+        for attrs, rows in [(shared, [0, 2, 3]), (distinct, [0, 1, 2])]:
+            self.assertNotEqual(doc['accessors'][attrs['WEIGHTS_0']]['bufferView'],
+                                doc['accessors'][attrs['_NATIVE_WEIGHTS']]['bufferView'])
+            np.testing.assert_array_equal(accessor(doc, binary, attrs['_NATIVE_JOINTS']), model.joints[rows])
+            np.testing.assert_array_equal(accessor(doc, binary, attrs['_NATIVE_WEIGHTS']), model.weights[rows])
+            np.testing.assert_array_equal(accessor(doc, binary, attrs['WEIGHTS_0']), [[1, 0, 0, 0]] * 3)
+        np.testing.assert_array_equal(accessor(doc, binary, distinct['JOINTS_0']),
+                                      [[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0]])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name) / 'native'
@@ -43,6 +65,44 @@ class ExportTests(unittest.TestCase):
         return convert_native(self.folder / 'flag.rk', self.folder / 'flag.anim', self.folder / 'flag.csv', ['wave'],
                               identity='Synthetic_Flag', visible_meshes=['flag'], rest_name='rest',
                               event_path=self.folder / 'flag.xml', **options)
+
+    def test_packed_layouts_preserve_nonunit_rotations_and_native_positions_in_glb(self):
+        anim = self.folder / 'flag.anim'
+        header = bytearray(anim.read_bytes()[:92])
+        (self.folder / 'flag.csv').write_text('rest,0,0,15\nwave,0,0,15\n')
+        for kind, record, x, w in (
+            (0, struct.pack('<8f', 0, 0, 0, .25, -2, 0, 0, 1), -2, .25),
+            (2, struct.pack('<7h', -64, 0, 0, 8192, 0, 0, 0), -2.00006103515625, 8192/32767),
+            (3, struct.pack('<4f3b', -2, 0, 0, .25, 0, 0, 0), -2, .25),
+        ):
+            with self.subTest(kind=kind):
+                struct.pack_into('<II', header, 84, 1, kind)
+                anim.write_bytes(header + 2 * record)
+                bundle = self.convert()
+                clip = bundle.catalogue['models']['Synthetic_Flag']['animations'][0]
+                document, binary = unpack(bundle.files[clip['path']])
+                sampling = document['extras']['atpClip']['nativeSampling']
+                np.testing.assert_array_equal(accessor(document, binary, sampling['translations']),
+                                              [[-x, 0, 0]] * 2)
+                np.testing.assert_array_equal(accessor(document, binary, sampling['rotations']),
+                                              [[0, 0, 0, np.float32(w)]] * 2)
+
+    def test_small_invertible_bind_matrix_and_singular_matrix(self):
+        path = self.folder / 'flag.rk'
+        data = bytearray(path.read_bytes())
+        offset = next(offset for tag, offset, _, _ in struct.iter_unpack('<4I', data[80:464]) if tag == 7)
+        for i in (0, 5, 10):
+            struct.pack_into('<f', data, offset + 12 + i * 4, 1e-5)
+        path.write_bytes(data)
+        bundle = self.convert()
+        model = bundle.catalogue['models']['Synthetic_Flag']
+        document, binary = unpack(bundle.files[model['path']])
+        inverse = accessor(document, binary, document['skins'][0]['inverseBindMatrices'])
+        np.testing.assert_allclose(inverse[0], np.diag([1e5, 1e5, 1e5, 1]))
+        struct.pack_into('<f', data, offset + 12, 0)
+        path.write_bytes(data)
+        with self.assertRaisesRegex(NativeInputError, 'bind matrix'):
+            self.convert()
 
     def test_native_two_joint_geometry_bind_uv_and_standalone_animation(self):
         native = self.load()

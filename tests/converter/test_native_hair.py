@@ -21,7 +21,14 @@ from converter.test_zero_weight_triangles import add_triangles
 
 
 class NativeHairTests(unittest.TestCase):
+    vertex = b'#define WAVE 15.0\nvoid main(){ amplitude += WAVE; }'
+    fragment = b'RKVARYING_UV0; void main(){gl_FragColor=RKTexture_GetDiffuse(uv0);}'
+    legacy = b'RKVARYING_UV0; void main(){ TRANSFORM_P; uv0=vTexCoord0; uv0.y-=RKUserVector0.x; }'
+
     def setUp(self):
+        # Use a short authored operation sequence in place of the game's wave program.
+        signature = hashlib.sha256(b'# define WAVE 15.0 \n void main ( ) { amplitude += WAVE ; }').hexdigest()
+        self.enterContext(patch('game_data.model_gen.converter.native._MANE_DEFORMATION', signature))
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name)
         self.write_hair_rig(bone_count=16)
@@ -46,7 +53,7 @@ class NativeHairTests(unittest.TestCase):
         raw = model_glb(model)
         return json.loads(raw[20:20 + struct.unpack_from('<I', raw, 12)[0]])
 
-    def programs(self, vertex=b'synthetic vertex', fragment=b'synthetic fragment'):
+    def programs(self, vertex=vertex, fragment=fragment):
         pair = {'rkponyhair0.rkvs': vertex, 'rkponyhair0.rkps': fragment}
         for name, data in pair.items():
             path = self.folder / name
@@ -68,18 +75,45 @@ class NativeHairTests(unittest.TestCase):
         self.assertNotIn('atpNativeMane', hair['extras'])
         self.assertEqual(native['provenance']['material_sources'][1]['hair_program']['status'], 'missing')
 
+    def test_nonpositive_speed_keeps_the_authored_offset_without_a_clock_source(self):
+        (self.folder / 'body.rkm').unlink()
+        for speed in (0, -.15):
+            with self.subTest(speed=speed):
+                native = self.load(visible=['degenerate'], user_vector={
+                    'UserVectorSpeed': speed, 'RangeMin': 2, 'RangeMax': -2})
+                hair = self.document(native)['materials'][0]
+                texture = hair['pbrMetallicRoughness']['baseColorTexture']
+                self.assertEqual(texture['extensions']['KHR_texture_transform']['offset'], [0, .528])
+                self.assertNotIn('atpNativeUVClock', hair['extras'])
+                self.assertNotIn('clock_source_material', native['provenance']['material_sources'][0])
+
+    def test_clock_keeps_its_declared_reset_value_and_threshold(self):
+        native = self.load(user_vector={'UserVectorSpeed': .15, 'RangeMin': 2, 'RangeMax': -2})
+        clock = self.document(native)['materials'][1]['extras']['atpNativeUVClock']
+        self.assertEqual(clock, {'version': 1, 'initial': 1, 'speed': .15, 'min': 2, 'max': -2})
+
+    def test_harmless_shader_edits_preserve_the_old_uv_program(self):
+        vertex = (b'/* UV-only */ RKVARYING_UV0; void main(){ TRANSFORM_P;'
+                  b' uv0=vTexCoord0; uv0.y -= RKUserVector0.x; }')
+        fragment = b'RKVARYING_UV0; /* Different spacing */ void main() { gl_FragColor=RKTexture_GetDiffuse(uv0); }'
+        for program, status in [(vertex, 'uv-only'), (vertex.replace(b'-=', b'- ='), 'unverified'),
+                                (vertex.replace(b'-=', b'+='), 'unverified')]:
+            with self.subTest(status=status):
+                self.programs(program, fragment)
+                source = self.load()['provenance']['material_sources'][1]['hair_program']
+                self.assertEqual(source['status'], status)
+
     def test_program_version_and_diagnostics_are_independent_of_shader_name(self):
-        reviewed = self.programs()
-        legacy = self.programs(vertex=b'synthetic legacy vertex')
         for vertex, fragment, status, marker in [
-            (b'synthetic vertex', b'synthetic fragment', 'deformation-v1', 1),
-            (b'synthetic legacy vertex', b'synthetic fragment', 'uv-only', None),
-            (b'synthetic vertex', b'changed fragment', 'unverified', None),
-            (b'changed vertex', b'synthetic fragment', 'unverified', None),
-            (b'synthetic vertex', None, 'missing', None),
+            (self.vertex, self.fragment, 'deformation-v1', 1),
+            (self.vertex.replace(b'\n', b' // note\r\n'), self.fragment + b'/* comment */', 'deformation-v1', 1),
+            (self.legacy, self.fragment, 'uv-only', None),
+            (self.vertex, b'changed fragment', 'unverified', None),
+            (self.vertex.replace(b'\n', b' '), self.fragment, 'unverified', None),
+            (self.vertex.replace(b'15.0', b'16.0'), self.fragment, 'unverified', None),
+            (self.vertex, None, 'missing', None),
         ]:
-            with self.subTest(status=status), patch.dict(
-                    'game_data.model_gen.converter.native.HAIR_PROGRAM_VERSIONS', {reviewed: 1, legacy: 0}):
+            with self.subTest(status=status):
                 hashes = self.programs(vertex, fragment)
                 native = self.load()
                 model, _ = from_native(native, identity='SyntheticHair')
@@ -101,11 +135,10 @@ class NativeHairTests(unittest.TestCase):
                     self.assertAlmostEqual(float(weights[-1][0]), 65533 / 65535)
                     self.assertEqual(list(joints[-1]), [0, 0, 0, 0])
 
-    def test_exact_program_preserves_uv_if_program_bone_indices_are_unavailable(self):
+    def test_reviewed_program_preserves_uv_if_program_bone_indices_are_unavailable(self):
         self.write_hair_rig(bone_count=15)
-        shaders = self.programs()
-        with patch.dict('game_data.model_gen.converter.native.HAIR_PROGRAM_VERSIONS', {shaders: 1}):
-            native = self.load()
+        self.programs()
+        native = self.load()
         source = native['provenance']['material_sources'][1]['hair_program']
         self.assertEqual(source['status'], 'unverified-bone-layout')
         hair = self.document(native)['materials'][1]['extras']
@@ -113,7 +146,7 @@ class NativeHairTests(unittest.TestCase):
         self.assertIn('atpNativeUVClock', hair)
 
     def test_changed_program_refreshes_model_without_invalidating_other_caches(self):
-        shaders = self.programs()
+        self.programs()
         animation_cache = AnimationCache(self.folder / 'animations')
         texture_cache = TextureCache(self.folder / 'textures')
 
@@ -124,10 +157,9 @@ class NativeHairTests(unittest.TestCase):
                                   identity='SyntheticHair', model_filename='SyntheticHair',
                                   animation_cache=animation_cache, texture_cache=texture_cache)
 
-        with patch.dict('game_data.model_gen.converter.native.HAIR_PROGRAM_VERSIONS', {shaders: 1}):
-            before = convert().catalogue['models']['SyntheticHair']
-            self.programs(fragment=b'changed fragment')
-            after = convert().catalogue['models']['SyntheticHair']
+        before = convert().catalogue['models']['SyntheticHair']
+        self.programs(fragment=b'changed fragment')
+        after = convert().catalogue['models']['SyntheticHair']
         self.assertEqual(after['path'], before['path'])
         self.assertNotEqual(after['sha256'], before['sha256'])
         self.assertEqual(after['animations'], before['animations'])

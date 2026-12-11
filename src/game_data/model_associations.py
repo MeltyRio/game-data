@@ -11,19 +11,36 @@ import struct
 from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
+from xml.etree import ElementTree as ET
 
 if TYPE_CHECKING:
     from luna_kit.gameobjectdata import GameObject, GameObjectData
 
 
-# These display models are verified native ObjectSetAltMesh selections.
-# TwilightPrincess_3_Transformation selects the winged model.
-# Keep the original declaration for its controller and animation-library context.
-DISPLAY_MODELS = {'Pony_Twilight_Sparkle': 'pony_type01_twilightprincess_lod1'}
+TWILIGHT_TRANSFORMATION = 'TwilightPrincess_3_Transformation'
 
 
 class AssociationError(ValueError):
     pass
+
+
+def _transformed_twilight(folder: Path) -> str | None:
+    table = folder / 'cinematictable.xml'
+    if not table.is_file():
+        return None
+    with table.open('rb') as source:
+        for _, scene in ET.iterparse(source):
+            if scene.tag != 'Scene':
+                continue
+            if scene.get('Name') == TWILIGHT_TRANSFORMATION:
+                for event in scene.findall("Event[@Name='ObjectSetAltMesh']"):
+                    target = event.find("Target[@Type='Pony'][@Name='Pony_Twilight_Sparkle']")
+                    mesh = event.find('Mesh')
+                    if target is not None and mesh is not None:
+                        return _stem(mesh.get('HighMesh'))
+                break
+            scene.clear()
+    return None
 
 
 def _stem(value: object) -> str:
@@ -194,7 +211,12 @@ def discover_associations(game_objects: GameObjectData, extracted_dir: str | Pat
                 model = _stem(model)
                 # Keep the selected RK available to standalone-part candidate searches,
                 # even when this Pony's library or wardrobe registration is invalid.
-                row['model'] = DISPLAY_MODELS.get(identity, model) + '.rk'
+                selected_model = None
+                if category == 'Pony' and identity == 'Pony_Twilight_Sparkle':
+                    selected_model = _transformed_twilight(folder)
+                    if selected_model:
+                        row['display_scene'] = TWILIGHT_TRANSFORMATION
+                row['model'] = (selected_model or model) + '.rk'
                 inspect(row['model'], model_cache)
                 anim = _stem(anim)
                 row['declaration'] = {'model': model, 'animation': anim}
@@ -225,7 +247,7 @@ def discover_associations(game_objects: GameObjectData, extracted_dir: str | Pat
                     row['blockers'].append('initial_pose_not_declared')
                 elif 'clips' in csv_cache[key] and idle not in {c['name'] for c in csv_cache[key]['clips']}:
                     row['blockers'].append('declared_idle_not_in_csv')
-            except (ValueError, OSError) as error:
+            except (ValueError, OSError, ET.ParseError) as error:
                 row['error'] = str(error)
                 row['blockers'].append('unresolved_dependency')
 

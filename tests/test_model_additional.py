@@ -78,6 +78,14 @@ class AdditionalGeneration(unittest.TestCase):
         self.assertNotIn('source_tables', (self.dist/'models_3d.json').read_text())
         self.assertFalse(any(path.suffix == '.json' for path in (self.dist/'models/3d').iterdir()))
 
+    def test_small_positive_relative_scale_is_preserved(self):
+        self.prepare()
+        self.objects['Pony']['Synthetic_Flag']['AdditionalObject']['Scale'] = 2e-5
+        self.generate()
+        child = self.catalogue()['models']['Synthetic_Flag']['additionalActor']
+        columns = np.array(child['transform']).reshape(4, 4, order='F')[:3, :3]
+        np.testing.assert_allclose(np.linalg.norm(columns, axis=0), [1e-5] * 3, atol=0)
+
     def test_parallel_companions_keep_owner_placement_and_share_animation_files(self):
         self.prepare(another=True)
         serial = self.generate(workers=1)

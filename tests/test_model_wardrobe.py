@@ -283,24 +283,36 @@ class WardrobeAssets(unittest.TestCase):
 
     def test_alternative_only_outfit_follows_the_selected_display_model(self):
         self.prepare_wardrobe()
+        table = self.native/'gameobjectdata.xml'
+        tree = ET.parse(table)
+        tree.find("./Category[@ID='Pony']/GameObject[@ID='Synthetic_Flag']").set('ID', 'Pony_Twilight_Sparkle')
+        tree.write(table, encoding='utf-8')
+        self.objects = GameObjectData(table, self.native/'shopdata.xml', self.native/'gameobjectcategorydata.xml')
         self.objects['PonySet']['Synthetic_Outfit']['PonySet']['IsOnlyAlternativeMesh'] = True
         (self.native/'alternate.rk').write_bytes((self.native/'wardrobe.rk').read_bytes())
-        targets = {'Synthetic_Flag', 'Synthetic_Outfit'}
+        targets = {'Pony_Twilight_Sparkle', 'Synthetic_Outfit'}
 
         report = self.generate(public_identities=targets)
-        wardrobe = report['identities']['Synthetic_Flag']['selection']['wardrobe']
+        wardrobe = report['identities']['Pony_Twilight_Sparkle']['selection']['wardrobe']
         self.assertIn('Synthetic_Outfit', wardrobe['interactive_exclusions'])
-        row = self.catalogue()['models']['Synthetic_Flag']
+        row = self.catalogue()['models']['Pony_Twilight_Sparkle']
         profile = document((self.dist/row['wardrobe']['path']).read_bytes())['extras']['atpWardrobe']
         self.assertNotIn('Synthetic_Outfit', profile['sets'])
         self.assertNotIn('body1', profile['parts'])
         self.assertNotIn('tail1', profile['parts'])
 
-        with patch.dict('game_data.model_associations.DISPLAY_MODELS', {'Synthetic_Flag': 'alternate'}):
-            report = self.generate(public_identities=targets)
-        self.assertNotIn('interactive_exclusions', report['identities']['Synthetic_Flag']['selection']['wardrobe'])
+        (self.native/'cinematictable.xml').write_text("""
+            <CinematicTable><Scene Name="TwilightPrincess_3_Transformation">
+              <Event Name="ObjectSetAltMesh"><Target Type="Pony" Name="AnotherPony"/>
+                <Mesh HighMesh="other_actor"/></Event>
+              <Event Name="ObjectSetAltMesh"><Target Type="Pony" Name="Pony_Twilight_Sparkle"/>
+                <Mesh HighMesh="alternate"/></Event>
+            </Scene></CinematicTable>""")
+        report = self.generate(public_identities=targets)
+        self.assertEqual(report['identities']['Pony_Twilight_Sparkle']['model'], 'alternate.rk')
+        self.assertNotIn('interactive_exclusions', report['identities']['Pony_Twilight_Sparkle']['selection']['wardrobe'])
         models = self.catalogue()['models']
-        row = models['Synthetic_Flag']
+        row = models['Pony_Twilight_Sparkle']
         self.assertEqual(row['animations'], models['Synthetic_Outfit']['animations'])
         profile = document((self.dist/row['wardrobe']['path']).read_bytes())['extras']['atpWardrobe']
         self.assertEqual(profile['sets']['Synthetic_Outfit'], {'Body': 'body1'})

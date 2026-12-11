@@ -69,6 +69,23 @@ class ConverterTest(unittest.TestCase):
             self.assertEqual(view['byteOffset'] % 4, 0)
         self.assertFalse(any('uri' in image for image in d['images']))
 
+    def test_wardrobe_attributes_contain_only_vertices_referenced_by_each_mesh(self):
+        model, _ = fixture()
+        panel = model.primitives[0]
+        model.primitives = [
+            {**panel, 'indices': np.array([[3, 0, 2]])},
+            {**panel, 'indices': np.array([[0, 1, 2]])},
+        ]
+        model.wardrobe = {'version': 1}
+        doc, binary = unpack(model_glb(model))
+        for primitive in doc['meshes'][0]['primitives']:
+            for accessor in primitive['attributes'].values():
+                self.assertEqual(doc['accessors'][accessor]['count'], 3)
+        first = doc['meshes'][0]['primitives'][0]
+        accessor = doc['accessors'][first['indices']]
+        view = doc['bufferViews'][accessor['bufferView']]
+        self.assertEqual(struct.unpack_from('<3H', binary, view['byteOffset']), (2, 1, 0))
+
     def test_external_animation_and_endpoint(self):
         _, clip = fixture()
         d, b = unpack(animation_glb(clip))

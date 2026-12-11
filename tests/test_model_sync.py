@@ -149,14 +149,14 @@ class ModelSync(unittest.TestCase):
 
     def test_schema_three_native_interaction_closure(self):
         self.catalogue['schemaVersion'] = 3
-        self.model['interactions'] = {'version': 1, 'clickAnimations': ['idle'], 'dizzyAnimation': 'idle'}
+        self.model['interactions'] = {'version': 1, 'clickAnimations': ['idle'], 'dizzyAnimation': 'idle', 'label': 'Idle'}
         self.save_catalogue()
         self.code['prepare_model_upload'](self.dist)
         for profile in [{'version': 1, 'clickAnimations': ['missing']},
                         {'version': 1, 'clickAnimations': ['idle', 'idle']},
                         {'version': True, 'clickAnimations': []},
                         {'version': 1, 'clickAnimations': [], 'dizzyAnimation': 'missing'},
-                        {'version': 1, 'clickAnimations': [], 'unknown': []}]:
+                        {'version': 2, 'clickAnimations': []}]:
             self.model['interactions'] = profile; self.save_catalogue()
             with self.subTest(profile=profile), self.assertRaises(ValueError):
                 self.code['prepare_model_upload'](self.dist)
@@ -167,8 +167,9 @@ class ModelSync(unittest.TestCase):
     def test_compact_animation_table_preserves_model_events_and_child_order(self):
         child = self.add_additional_actor()
         original = copy.deepcopy(self.catalogue)
-        binding = {'version': 2, 'events': [], 'visibility': [
-            {'meshName': 'umbrella', 'times': [0, .5], 'values': [False, True]}]}
+        binding = {'version': 2, 'label': 'Idle', 'events': [
+            {'type': 'EyeSet', 'frame': 0, 'state': 'Open', 'enableBlink': True, 'label': 'Open'}],
+            'visibility': [{'meshName': 'umbrella', 'times': [0, .5], 'values': [False, True], 'label': 'Umbrella'}]}
         self.catalogue['models']['Pony_Other'] = copy.deepcopy(self.model)
         self.catalogue['models']['Pony_Other']['animations'][0]['eventBinding'] = binding
         self.catalogue = compact_animations(self.catalogue)
@@ -188,6 +189,24 @@ class ModelSync(unittest.TestCase):
         for ref in table:
             self.assertEqual(writes.count(ref['path']), 1)
             self.assertLess(writes.index(ref['path']), writes.index('models_3d.json'))
+
+    def test_reward_shares_a_rig_independent_asset_between_actors(self):
+        reward = self.write_asset(glb('shared reward textures'))
+        reward.pop('rigKey')
+        reward.update(animation='idle', frame=90, modelScale=1.5)
+        self.model['princessReward'] = reward
+        self.catalogue['models']['Pony_Other'] = copy.deepcopy(self.model)
+        self.catalogue = compact_animations(self.catalogue)
+        self.save_catalogue()
+        self.run_sync()
+        self.assertEqual(self.writes().count(reward['path']), 1)
+        self.assertLess(self.writes().index(reward['path']), self.writes().index('models_3d.json'))
+        binding = self.catalogue['models']['Pony_Test']['princessReward']
+        for field, invalid in [('animation', 'missing'), ('frame', 2**53)]:
+            with self.subTest(field=field), patch.dict(binding, {field: invalid}):
+                self.save_catalogue()
+                with self.assertRaisesRegex(ValueError, 'reward binding'):
+                    self.code['prepare_model_upload'](self.dist)
 
     def test_shared_animation_keeps_per_actor_constraints(self):
         self.add_additional_actor()

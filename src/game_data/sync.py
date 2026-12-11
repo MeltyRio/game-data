@@ -162,7 +162,7 @@ def upload_single_file(
 class ModelUploadAsset(TypedDict):
     sha256: str
     bytes: int
-    rigKey: str
+    rigKey: str | None
     cache_control: str
 
 
@@ -196,12 +196,14 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
     shared_animations = animation_assets(catalogue)
     checked_animation_rows: set[int] = set()
     assets: dict[str, ModelUploadAsset] = {}
-    def asset(ref: object, name: str | None = None, *, fixed_model: bool = False, wardrobe: bool = False) -> None:
+    def asset(ref: object, name: str | None = None, *, fixed_model: bool = False, wardrobe: bool = False,
+              rigged: bool = True) -> None:
         if not isinstance(ref, dict):
             raise ValueError('Invalid 3D asset reference')
         digest, rig, size = ref.get('sha256'), ref.get('rigKey'), ref.get('bytes')
         if (not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)
-                or not isinstance(rig, str) or not re.fullmatch(r'[a-f0-9]{64}', rig)
+                or (rigged and (not isinstance(rig, str) or not re.fullmatch(r'[a-f0-9]{64}', rig)))
+                or (not rigged and rig is not None)
                 or type(size) is not int or not 0 < size <= 9007199254740991
                 or not asset_path_matches(ref.get('path'), digest, name, fixed_model=fixed_model, wardrobe=wardrobe)):
             raise ValueError('Invalid 3D asset identity, size or path')
@@ -250,7 +252,7 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
             if 'eventBinding' in animation:
                 binding = animation['eventBinding']
                 if (catalogue['schemaVersion'] != 4 or not isinstance(binding, dict)
-                        or set(binding) != {'version', 'events', 'visibility'} or type(binding.get('version')) is not int
+                        or type(binding.get('version')) is not int
                         or binding['version'] != 2 or not isinstance(binding['events'], list)
                         or not isinstance(binding['visibility'], list)):
                     raise ValueError('Invalid native animation event binding')
@@ -261,25 +263,35 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
                     previous = event['frame']
                     kind = event.get('type')
                     if kind == 'EyeSet':
-                        valid = (set(event) == {'frame', 'type', 'state', 'enableBlink'}
-                                 and event['state'] in {'Open', 'Closed', 'Happy', 'Frown', 'None'}
-                                 and type(event['enableBlink']) is bool)
+                        valid = (event.get('state') in ('Open', 'Closed', 'Happy', 'Frown', 'None')
+                                 and type(event.get('enableBlink')) is bool)
                     elif kind == 'Emitter':
-                        valid = set(event) == {'frame', 'type', 'effect'} and isinstance(event['effect'], str) and bool(event['effect'])
+                        valid = isinstance(event.get('effect'), str) and bool(event['effect'])
                     else:
                         valid = False
                     if not valid:
                         raise ValueError('Invalid native animation event')
                 for curve in binding['visibility']:
-                    if (not isinstance(curve, dict) or set(curve) != {'meshName', 'times', 'values'}
-                            or not isinstance(curve['meshName'], str) or not curve['meshName']
-                            or not isinstance(curve['times'], list) or not isinstance(curve['values'], list)
+                    if (not isinstance(curve, dict) or not isinstance(curve.get('meshName'), str) or not curve['meshName']
+                            or not isinstance(curve.get('times'), list) or not isinstance(curve.get('values'), list)
                             or not curve['times'] or len(curve['times']) != len(curve['values'])
                             or curve['times'][0] != 0
                             or any(type(time) not in (int, float) or not math.isfinite(time) for time in curve['times'])
                             or any(a >= b for a, b in zip(curve['times'], curve['times'][1:]))
                             or any(type(value) is not bool for value in curve['values'])):
                         raise ValueError('Invalid native visibility curve')
+        if 'motionRoot' in model and (type(model['motionRoot']) is not int
+                                      or not 0 <= model['motionRoot'] <= 9007199254740991):
+            raise ValueError('Invalid native motion root ordinal')
+        if 'princessReward' in model:
+            reward = model['princessReward']
+            if (catalogue['schemaVersion'] != 4 or not isinstance(reward, dict)
+                    or not isinstance(reward.get('animation'), str) or reward['animation'] not in ids
+                    or type(reward.get('frame')) is not int or not 0 <= reward['frame'] <= 9007199254740991
+                    or type(reward.get('modelScale')) not in (int, float)
+                    or not math.isfinite(reward['modelScale']) or reward['modelScale'] <= 0):
+                raise ValueError('Invalid native princess reward binding')
+            asset(reward, rigged=False)
         if 'preferredAnimations' in model:
             preferred = model['preferredAnimations']
             if (not isinstance(preferred, list) or any(not isinstance(name, str) or name not in ids for name in preferred)
@@ -288,7 +300,6 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
         if 'interactions' in model:
             profile = model['interactions']
             if (catalogue['schemaVersion'] not in (3, 4) or not isinstance(profile, dict)
-                    or set(profile) not in ({'version', 'clickAnimations'}, {'version', 'clickAnimations', 'dizzyAnimation'})
                     or type(profile.get('version')) is not int or profile['version'] != 1
                     or not isinstance(profile.get('clickAnimations'), list)
                     or any(not isinstance(name, str) or name not in ids for name in profile['clickAnimations'])

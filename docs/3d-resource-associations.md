@@ -11,7 +11,8 @@ list of models to update when game resources change.
 Twilight Sparkle uses the winged RK selected by the native
 `TwilightPrincess_3_Transformation` scene. Her original identity, controller and
 animation library remain unchanged; her wardrobe and owner-derived costume
-previews use the same winged model. This is a generation-time display choice.
+previews use the same winged model. Generation reads the scene's `ObjectSetAltMesh` event from the extracted
+`cinematictable.xml`. Without that selection it uses her declared base model.
 
 The existing extractor remains responsible for obtaining the current inputs.
 Generation does not claim that an arbitrary extracted subset is a complete
@@ -377,17 +378,16 @@ and UV layout without rereading the file or gating decoded RK header versions. I
 value has no established visibility meaning; its glTF export does not implement
 game-object eye/wardrobe controllers.
 The ANIM adapter now consumes Luna's decoded `Anim.raw_frames`, converts its
-WXYZ quaternions to XYZW and retains the converter's 5.2 / type 0/1/4, exact
-length and quaternion-validity requirements. Native static code confirms the
-`0.031250953674316406` type-4 translation constant now used by Luna; the old
+WXYZ quaternions to XYZW and checks frame types 0 through 4, dimensions, exact
+length and quaternion validity. The native version label is retained for diagnostics. Native static code confirms the
+`0.031250953674316406` packed translation constant used by types 2 and 4; the old
 reader's `1/32` compensation is removed. See the converter README for layouts.
 
-Luna [PR #12](https://github.com/ego-lay-atman-bay/luna-kit/pull/12) provides the
-ANIM layout dispatch, fixed-array API and lossless CSV records. The dependency
-temporarily pins that PR's published commit until it is merged upstream. Object
-orchestration and viewer policy belong here; GLB serialization and validation
-remain in the conversion core. No vendored Luna source or separate converter
-package lock is added.
+Game-data uses upstream Luna Kit. The revision in `uv.lock` includes the ANIM
+layout dispatch, fixed-array API and lossless CSV records from merged
+[Luna Kit PR #12](https://github.com/ego-lay-atman-bay/luna-kit/pull/12).
+Game-data selects objects and viewer profiles. Its converter serializes and
+validates the GLBs.
 
 ### Zero-weight geometry
 
@@ -419,12 +419,15 @@ an `atpNativeUVClock` material extra. Its initial CPU value comes from original 
 material zero, even when that material's meshes are hidden; it is distinct from
 the hair material's authored GPU value. The clock adds delta times speed and
 resets to RangeMin only when greater than RangeMax. The viewer must tick it while
-resting and pause it when hidden. Speed zero retains the static authored offset.
+resting and pause it when hidden. The reset value and upper threshold are
+independent. Zero and negative speeds retain the static authored offset.
 Only the verified scalar encoding and exact native UserVector fields are accepted;
 ordinary materials are not replaced or visually animated by this clock.
 The reviewed 11.6.0.2 vertex and fragment pair also enables `atpNativeMane: 1`
 for compatible RK bones. The viewer uses the same phase for pre-skin deformation.
-The original program bytes remain in the native extraction.
+The recognizer compares the program tokens, accepting changes to comments, line
+endings and spacing. A different program retains the UV path. The original
+program bytes remain in the native extraction and their digests in private provenance.
 
 ## Outputs, failures and publication
 
@@ -433,6 +436,7 @@ Public output is `dist/models_3d.json` plus GLBs:
 - Current main model: `dist/models/3d/<ObjectID>.glb`.
 - Owner wardrobe: `dist/models/3d/<ObjectID>_wardrobe_<sha256>.glb`.
 - Animation: `dist/models/3d/anim/<animation-sha256>/<native-clip-name>.glb`.
+- Shared world-reward artwork and motion parameters use `dist/models/3d/<sha256>.glb`.
 - Anonymous AdditionalObject model: `dist/models/3d/<sha256>.glb`, since this
   internal actor has no game Object ID. Its animations use the named format.
 
@@ -453,7 +457,9 @@ contains indices into that array, in its original validated order. Table entries
 include the asset metadata and any event binding; only completely identical
 references share a row. Different mesh targets or events retain distinct entries
 while referencing the same skeletal GLB. `preferredAnimations` remains a list of
-native clip IDs. This avoids repeating entire library metadata for every model.
+native clip IDs. An optional `motionRoot` on a model is the zero-based ordinal in
+`atpRig.jointNodes` of the one bone matching its declared `Model.RootBone`. Outfits
+use the native actor selected for that model. An absent or ambiguous match omits the field.
 
 Standalone converter bundles use inline animation references. Schema 1 models,
 schema 2 material clocks/additional actors and schema 3 interaction profiles
@@ -478,8 +484,7 @@ validated reference viewer. No client binary is distributed here.
 Interactive rows add
 `interactions: {version: 1, clickAnimations: [...], dizzyAnimation?: id}`.
 Catalogues with model-specific animation event bindings or SubObject mesh controls
-use `schemaVersion: 4`;
-consumers must support that version before these catalogues are published.
+use `schemaVersion: 4`. A viewer reading these catalogues needs schema 4 support.
 Schema 3 remains supported for models
 whose supported interactions need neither separate event bindings nor SubObject
 controls.
@@ -497,8 +502,7 @@ Cached and uncached generation emit event-free skeletal GLBs and add
 `eventBinding: {version: 2, events: [...], visibility: [...]}` to event-bearing
 animation references. Motion can share one asset across models while bindings
 retain each model's mesh names and event sequence. Version 2 is the initial
-production binding format; animation GLBs contain no embedded events. Coordinate
-the first resource publication with the matching ATP viewer.
+production binding format. Animation GLBs contain no embedded events.
 
 The producer resolves native SubObject IDs to that exact model's mesh names and
 folds SubObject/EyeSet writes into `{meshName, times, values}` curves. Times are
@@ -521,12 +525,31 @@ out-of-range records instead of implementing native clamp/equal-count behavior.
 
 The finite dizzy burst supports only the verified
 `mlp_arena_pony_defeat_02` controller, using Luna's native RKM/PVR readers and the
-original texture. Its numeric particle parameters remain in the embedded
-profile; there is no guessed head-bone binding or replacement artwork. Other
+original texture. The emitter reads named XML fields and numbered deltas in
+native delta order. Lifetime and playback rates use the positive source values.
+The embedded profile preserves the native signed 32-bit particle count. The viewer
+uses one instanced plane per burst; there is no guessed head-bone binding or replacement artwork. Other
 particle controllers, sound and scene events remain unsupported. SubObject
 support only covers the declared mesh visibility events above; it does not create
 missing prop geometry or add task/scene controllers. AdditionalObject actors retain their previous independent strict
 controller and animation behavior; pets do not acquire PonyBook interactions.
+
+The world-map princess reward has an independent source. The 11.4.2a world
+controller registers a callback at frame 90 of `gen_interact_centre_01` for
+ponies with `AI.Special_AI == 2` (registration `0x32f184`, spawn `0x339a14`).
+The generator uses the current Pony table and the selected clip's native
+frame count to set `model.princessReward` with `animation`, `frame`,
+`modelScale` and an immutable asset reference (`path`, `bytes`, `sha256`).
+The referenced GLB stores the visual effect under `extras.atpPrincessReward`.
+It embeds the six currency sprites' original animation timings, logical atlas
+rectangles and offsets, the shadow and both particle controllers. Each sprite
+or emitter's integer `texture` selects an embedded glTF texture. For both rate-based
+emitters, the native pool holds one lifetime of emissions, rounded up and limited
+by any positive total particle count (11.4.2a, `0x82213c–0x822164`). The actor
+binding keeps the action reusable by other ponies. This viewer effect only
+reproduces the visual reward. Missing or unsupported shared reward artwork
+is reported in the build output and in the private generation report.
+The character models and their skeletal actions can still be published.
 
 The producer verifies that source Open/Closed groups both resolve, are distinct,
 and agree with the default eye mask, then records that `blink` capability in the
@@ -539,8 +562,8 @@ remain errors. No eye geometry is invented. If optional interactive geometry or 
 normal generator retains its independently verified static model/event-free
 actions and records `interaction-assets-unavailable`; it publishes no interaction
 profile for that fallback. A failure of the original static conversion still
-excludes that model. Fixed model URLs, cache revalidation and non-atomic upload
-semantics are unchanged; frontend and resources should be published together.
+excludes that model. Fixed model URLs can change before the catalogue does.
+The viewer revalidates them on load.
 
 `references_resolved` means explicit resource files and usable CSV references
 were found (with resolved outfit ownership); it does not mean that the RK contents
@@ -639,6 +662,8 @@ files with current tables. The important input categories are:
 | Declared library `.anim` and matching `.csv` | Animation frames and native clip names/ranges. These are resolved from native declarations, not paired by guessing. |
 | Native `.rkm`, `.pvr`, `.alpha.pvr` and `.png` dependencies | Materials and textures. Retain RKM files that exist in the release; an absent ordinary RKM in the supplied inputs uses the verified default and requires the original material name's PVR. |
 | Referenced controller `.xml` | Appearance and animation event checks. |
+| `rkponyhair0.rkvs` and `rkponyhair0.rkps` from the release | Identify the native hair shader used by a model. |
+| `global_defines.xml`, referenced Aurora `.sprite` files, atlases and `.particle` files | Eligible princesses use these for the six shard sprites, shadow and particle effects. The dizzy interaction also uses its native particle file, material and texture. |
 
 For example, the verified 11.4.3c Twilight declaration names
 `pony_twilight_set_lod1.rk`. Her display mapping uses

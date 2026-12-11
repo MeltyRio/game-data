@@ -2,15 +2,11 @@
 
 Luna exposes explicit-path, lossless CSV records. This module retains the
 existing clip-selection policy, including frame ranges, duplicate conflicts,
-partial diagnostics and native-clamp export budgets.
+partial diagnostics and native-clamp declarations.
 """
 import csv
 import math
 from pathlib import Path
-
-
-# Export resource budget for the explicitly requested native sampler policy.
-MAX_NATIVE_CLIP_FRAMES = 10_000
 
 
 class CsvError(ValueError):
@@ -30,7 +26,7 @@ def read_clips(path: Path, frame_count: int, required: set[str] | None = None, *
     its strict required-name behavior.
 
     The explicit native-clamp policy retains upper-out-of-range declarations;
-    the adapter must sample their last real frame and enforce its total budget.
+    the adapter samples their last real frame.
     It never rewrites start/end or interprets malformed rows as valid.
 
     Optional source_metadata records the first raw CSV record before filtering.
@@ -71,8 +67,6 @@ def read_clips(path: Path, frame_count: int, required: set[str] | None = None, *
                     # Only the upper source boundary is supported here.
                     if not (0 <= start <= end < 2**31 - 1 and math.isfinite(fps) and fps > 0):
                         raise ValueError('invalid native frame range or FPS')
-                    if end - start + 1 > MAX_NATIVE_CLIP_FRAMES:
-                        raise ValueError(f'native sample export budget exceeds {MAX_NATIVE_CLIP_FRAMES} frames per clip')
             except ValueError as error:
                 reason = str(error)
                 if (required is None and not partial) or (required is not None and name in required):

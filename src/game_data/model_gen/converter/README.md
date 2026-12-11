@@ -111,8 +111,8 @@ not invalidate GLB digests. GLB bytes must reach hosting unchanged.
 ## Reader reuse and retained format handling
 
 Luna Kit reads RK geometry and bones, RKM fields, PVR textures and ANIM frames.
-The Luna source revision is declared in game-data `pyproject.toml` and resolved
-in `uv.lock`. Local provenance identifies that lock and the
+Game-data declares the upstream Luna Kit repository in `pyproject.toml` and
+locks the commit in `uv.lock`. Local provenance identifies that lock and the
 `luna_kit.model.RKModel` reader. The pinned upstream revision includes the ANIM
 API from merged Luna
 [PR #12](https://github.com/ego-lay-atman-bay/luna-kit/pull/12) and the multi-key
@@ -138,26 +138,29 @@ selection and conversion reuse that parsed model. The converter checks its own
 requirements: geometry, skinning, one supported UV attribute and a supported
 bone hierarchy. Successfully decoded RK header fields are not version gates.
 
-ANIM 5.2 uses Luna's `Anim.raw_frames` through a thin adapter, retaining the
-converter's little-endian type 0/1/4 limits:
+ANIM decoding uses Luna's `Anim.raw_frames` through a thin adapter. The
+five little-endian record layouts match the 11.4.3c sampler dispatch at
+`0x24c9d8`.
 
 - Type 0, 32 bytes: XYZW float quaternion, XYZ float translation and a unit
   float lane. Non-unit values in that lane are rejected.
 - Type 1, 22 bytes: XYZ float translation, W float, XYZ int16 quaternion
   components divided by 32767.
+- Type 2, 14 bytes: XYZ int16 translation with the same scale as type 4,
+  followed by WXYZ int16 quaternion components divided by 32767.
+- Type 3, 19 bytes: XYZ float translation, W float, XYZ int8 quaternion
+  components divided by 127.
 - Type 4, 11 bytes: XYZ int16 translation times 0.031250953674316406, W int16
   divided by 32767, XYZ int8 divided by 127.
 
 The adapter reads the decoded float64 arrays directly, reorders WXYZ
 quaternions to the converter's XYZW convention, and keeps the returned arrays
-read-only. It uses a binary stream to avoid implicit CSV discovery; the existing
-game-data CSV selection remains explicit. Luna handles record decoding and
-finite-value checks, including the native type-4 position scale, so there is no
-legacy `1/32` correction or duplicate layout decoder. The converter retains its
-supported version, exact payload length, non-empty dimensions and quaternion
-validity checks. Luna's broader type 2/3 support does not expand this converter's
-accepted formats. Existing synthetic tests cover the adapter's numerical and
-format boundaries; they do not prove every game asset's semantics.
+read-only. A binary stream leaves CSV selection to game-data. Luna decodes
+the records using the frame type and checks their values, including the native
+type-4 position scale. The converter checks the magic, supported frame type,
+exact payload length, non-empty dimensions and quaternion validity. The native
+version label is recorded in provenance. Raw finite, nonzero quaternions
+retain their encoded lengths for native interpolation.
 
 PVR decoding and external-alpha composition reuse Luna's behavior. Embedded
 alpha takes precedence; decoder failures exclude the affected object.
@@ -258,8 +261,8 @@ to ordinary `rkshader`; special-shader zero-weight triangles remain unsupported.
 
 The material rules below were verified against the 11.4.3c / 1143002 client
 and shader sources, with an additional 11.6.0.2 hair profile. RKM shader names
-select material behaviors. The converter fingerprints the hair programs from
-the existing extraction and never executes them. Unknown RKM shaders and
+select material behaviors. The converter recognizes hair programs by their tokens in the
+existing extraction. It never executes them. Unknown RKM shaders and
 unsupported controls remain errors.
 
 For `rkshader_horn`, an undeclared native GPU UserVector is zero. The reviewed
@@ -284,15 +287,22 @@ continue the clock; hidden scenes pause it. The first ordinary material is only
 the CPU clock source: its reviewed shader does not consume this vector, so its
 exported material stays unchanged. Unknown first-material shaders are rejected.
 Only absent vectors and the observed `UserVector0_0` scalar encoding are supported.
-Explicit zero speed preserves the static authored offset and needs no clock.
+The 11.6.0o caller at `0x86bb44` uses `0x8a3b88` to enable updates only for
+positive speeds. Zero and negative speeds preserve each material's authored
+offset without reading the first material's CPU clock. For positive speeds,
+`0x77d6a0–0x77d6a8` compares the next value with the declared maximum and
+selects the declared minimum on overflow, including when the minimum is larger.
 
-For the 11.6.0.2 hair program, the reviewed vertex and fragment SHA-256 pair
-enables optional `extras.atpNativeMane: 1` when the RK contains the program's
-bone indices 13 and 15. The viewer can use the existing raw skin attributes
-and UV phase for pre-skin deformation. The fingerprints and recognition status
-stay in the private source report. Legacy, missing and unverified pairs retain
-the UV path. Changes that enable or disable this extra refresh the model digest
-without invalidating independent texture or skeletal animation caches.
+The viewer implements the 11.6.0.2 pre-skin deformation with fixed wave math
+and anchors at native joint indices 13 and 15. When the extracted vertex and
+fragment programs match those operations and the rig contains both indices,
+the converter emits `extras.atpNativeMane: 1`. Recognition ignores comments,
+line endings and spacing between tokens. It preserves operators, coefficients,
+and preprocessor directive boundaries. The private report records the original
+source digests and recognition status. With the older UV-only program, a
+missing stage or a different algorithm, the model keeps its ordinary UV path.
+A change in deformation support refreshes the model digest. Independent texture
+and skeletal animation caches remain reusable.
 
 Clock metadata is also retained in private `provenance.material_uv_clock`. A
 clock-bearing bundle uses catalogue schema2 so a previous client cannot silently
@@ -304,7 +314,7 @@ implementation of tasks, crystal effects, arbitrary native uniforms or shaders.
 From the game-data repository, using its existing environment:
 
 ```sh
-python -m unittest discover -s tests/converter -t tests -v
+python tests/bootstrap.py discover -s tests/converter -t tests -v
 ```
 
 The tests expose the `game_data` package namespace without its CLI initializer to avoid
@@ -345,16 +355,16 @@ This follows the verified 11.4.3c / 1143002 ARM64 client: ANIM loader `0x245254`
 reads frame count into resource `+0x40`; `0x2451a4` reads exactly frame count ×
 joints × native stride bytes; sampler `0x24c8d8` caps both source indices before
 dispatching native formats; CSV constructor `0x26a504` and layer advance
-`0x24cd84` retain the declared `end - start + 1` and FPS. Only already-supported
-ANIM types 0, 1 and 4 are exposed. Negative ranges, malformed/conflicting rows,
+`0x24cd84` retain the declared `end - start + 1` and FPS. Negative ranges, malformed/conflicting rows,
 nonfinite rates and unknown layouts remain rejected.
 
-This mode has explicit export resource budgets: at most **10,000 declared frames
-per clip** and **1,000,000 joint-frame samples per conversion**, including one
-rest sample per joint. The checks run before expanded index/transform allocation.
-They are exporter limits, not claims about the game's format. Oversized intervals
-remain unsupported instead of causing an unbounded output allocation. Ordinary
-strict conversions and the GLB bytes of in-range clips are unchanged.
+The converter budgets up to **1,000,000 repeated joint-frames per conversion**
+across the selected clips. It counts only requested frames beyond the ANIM
+boundary, multiplied by the number of joints, before expanding any clip.
+Source-backed spans and the single sampled rest pose consume no tail budget.
+The emitted STEP tracks store a sample for every declared frame plus their
+endpoint. The version 2 native sampling accessors also store a position and
+raw quaternion for each declared frame and joint.
 
 
 ## Optional owner wardrobe
@@ -397,6 +407,10 @@ normalizing it changes deformation. `Model.weights` retains Luna's decoded value
 The GLB stores the original four components in `_NATIVE_WEIGHTS` and the matching
 indices in `_NATIVE_JOINTS`. Standard `JOINTS_0` / `WEIGHTS_0` remain a separate,
 normalized glTF representation with duplicate positive influences merged.
+Each wardrobe primitive includes only its referenced vertices. When its two
+joint index arrays match, both semantics reference one unsigned-short accessor.
+The weight buffers stay independent because Three.js normalizes standard
+weights in place on load.
 
 ATP uses the standard normalized pair for CPU/GPU skinning, wardrobes and
 additional actors. The custom attributes remain source data and do not override

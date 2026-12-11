@@ -36,14 +36,30 @@ if TYPE_CHECKING:
     from .animation_cache import AnimationCache
 
 LUNA_DEPENDENCY = "game-data uv.lock: luna-kit"
-MAX_NATIVE_JOINT_FRAME_SAMPLES = 1_000_000
+MAX_CLAMPED_JOINT_FRAMES = 1_000_000
 HAIR_PROGRAM_FILES = ("rkponyhair0.rkvs", "rkponyhair0.rkps")
-HAIR_FRAGMENT_SHA256 = "46252eb384742e94e2824584270d3e2c2952b4fc9d0c35144624d7b797922052"
-# The old and new programs share both their material name and fragment bytes.
-HAIR_PROGRAM_VERSIONS = {
-    ("950c260da3e44d07ca0c4947537fa5083e060c614e6be69da585b5bc72911221", HAIR_FRAGMENT_SHA256): 0,
-    ("2d6c202e90deba59b17526797d09cb9497c2f208b21d7e43b5812f86f67be7d2", HAIR_FRAGMENT_SHA256): 1,
-}
+# Significant tokens of the two mane programs implemented by the viewer.
+# Preserve compound operators, numeric literals and preprocessor line endings.
+_SHADER_TOKEN = re.compile(rb'[A-Za-z_]\w*|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?|'
+                           rb'\+\+|--|<<|>>|&&|\|\||\^\^|[+*/%<>=!&|^-]=|\S')
+_HAIR_DIFFUSE = b'RKVARYING_UV0 ; void main ( ) { gl_FragColor = RKTexture_GetDiffuse ( uv0 ) ; }'
+_HAIR_UV_ONLY = (b'RKVARYING_UV0 ; void main ( ) { TRANSFORM_P ; uv0 = vTexCoord0 ; '
+                 b'uv0 . y -= RKUserVector0 . x ; }')
+# Fingerprint of the operations reproduced by atpNativeMane: 1.
+_MANE_DEFORMATION = 'e854c743556e9c76675487c38a509d0447693337076792017cbcf35d3d9850a3'
+
+
+def _shader_tokens(source: bytes) -> bytes:
+    source = source.replace(b'\r\n', b'\n').replace(b'\r', b'\n').replace(b'\\\n', b'')
+    # A block comment is whitespace. Retain its line breaks for directives.
+    source = re.sub(rb'//[^\n]*|/\*[\s\S]*?\*/',
+                    lambda m: b' ' + b'\n' * m[0].count(b'\n'), source)
+    tokens = []
+    for line in source.split(b'\n'):
+        tokens.extend(_SHADER_TOKEN.findall(line))
+        if line.lstrip().startswith(b'#'):
+            tokens.append(b'\n')
+    return b' '.join(tokens)
 
 
 class NativeInputError(ValueError):
@@ -151,46 +167,52 @@ def _vector_x(fields: dict[str, str], *, cpu: bool) -> float:
 
 
 def _hair_material(folder: Path, fields: dict[str, str], controller: dict[str, float] | None,
-                   first_material: str) -> tuple[dict, list[Path], str]:
+                   first_material: str) -> tuple[dict, Path | None]:
     if not isinstance(controller, dict) or set(controller) != {"UserVectorSpeed", "RangeMin", "RangeMax"}:
         raise NativeInputError("Missing or unsupported native UserVector declaration")
     values = [controller[key] for key in ("UserVectorSpeed", "RangeMin", "RangeMax")]
     if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in values):
         raise NativeInputError("Invalid native UserVector declaration")
     speed, lower, upper = map(float, values)
-    if speed < 0 or lower > upper:
-        raise NativeInputError("Invalid native UserVector range or speed")
+    result = {"initial_gpu_x": _vector_x(fields, cpu=False)}
+    if speed <= 0:
+        return result, None
     first_path = _material_sibling(folder, first_material)
     first_fields = _rkm_fields(first_path)
     # The native updater writes the clock into material zero as well. Ordinary
     # rkshader does not consume it; a horn/unknown first shader is not equivalent.
     if (first_fields.get("Shader") or "rkshader") not in {"rkshader", "rkponyhair0"}:
         raise NativeInputError("Unsupported first material for native UserVector clock")
-    result = {"initial_gpu_x": _vector_x(fields, cpu=False)}
-    if speed > 0:
-        result["clock"] = {"version": 1, "initial": _vector_x(first_fields, cpu=True),
-                           "speed": speed, "min": lower, "max": upper}
-    return result, [first_path], first_path.name
+    result["clock"] = {"version": 1, "initial": _vector_x(first_fields, cpu=True),
+                       "speed": speed, "min": lower, "max": upper}
+    return result, first_path
 
 
 def _hair_program(folder: Path, bone_count: int) -> tuple[dict, list[Path], int | None]:
-    hashes, paths = {}, []
+    hashes, paths, programs = {}, [], []
     for name in HAIR_PROGRAM_FILES:
         if not (folder / name).is_file():
             continue
         path = _sibling(folder, name)
-        with path.open('rb') as program:
-            hashes[name] = hashlib.file_digest(program, 'sha256').hexdigest()
+        source = path.read_bytes()
+        hashes[name] = hashlib.sha256(source).hexdigest()
+        programs.append(_shader_tokens(source))
         paths.append(path)
-    version = HAIR_PROGRAM_VERSIONS.get(tuple(hashes.values()))
-    if len(hashes) != len(HAIR_PROGRAM_FILES):
-        status = 'missing'
-    elif version == 1 and bone_count <= 15:
-        status = 'unverified-bone-layout'
-        version = None
-    else:
-        status = {0: 'uv-only', 1: 'deformation-v1'}.get(version, 'unverified')
-    return {'status': status, 'sha256': hashes}, paths, version
+    status = _hair_program_status(programs, bone_count)
+    return {'status': status, 'sha256': hashes}, paths, 1 if status == 'deformation-v1' else None
+
+
+def _hair_program_status(programs: list[bytes], bone_count: int) -> str:
+    if len(programs) != len(HAIR_PROGRAM_FILES):
+        return 'missing'
+    vertex, fragment = programs
+    if fragment != _HAIR_DIFFUSE:
+        return 'unverified'
+    if vertex == _HAIR_UV_ONLY:
+        return 'uv-only'
+    if hashlib.sha256(vertex).hexdigest() != _MANE_DEFORMATION:
+        return 'unverified'
+    return 'deformation-v1' if bone_count > 15 else 'unverified-bone-layout'
 
 
 def _remove_collapsed_zero_weight_triangles(
@@ -334,7 +356,7 @@ def load_native(
 
     ``bind_global`` uses column-vector matrices. ANIM translations/quaternions
     are global model-space, not parent-local. CSV end frames are inclusive.
-    Version 5.2 / frame types 0, 1 and 4 are supported with exact length checks.
+    Frame layouts 0 through 4 are supported with exact length checks.
     ``rest_name`` names a native CSV clip whose first frame is the rest pose.
     Alternatively, ``rest_frame`` explicitly selects a native frame when the
     source declares no idle clip. The two inputs are mutually exclusive.
@@ -347,7 +369,7 @@ def load_native(
     scrolling requires the original object's explicit ``user_vector`` metadata.
     ``frame_boundary='native-clamp'`` explicitly samples upper-out-of-range
     CSV intervals using the native last-frame rule, retaining declared duration.
-    Its per-clip and total joint-frame export budgets are checked before expansion.
+    Only repeated frames beyond the native source count toward the expansion budget.
     The default remains strict rejection; the caller establishes controller scope.
     ``rk_model`` may reuse the result of ``load_model(rk_path)`` from appearance
     selection within the same conversion. It is not modified here. The caller
@@ -371,7 +393,7 @@ def load_native(
         raise NativeInputError("Model and animation bone counts differ")
     for bone in model.bones:
         matrix = np.asarray(bone.matrix_4x4, dtype=np.float64)
-        if not np.isfinite(matrix).all() or abs(np.linalg.det(matrix)) < 1e-12:
+        if not np.isfinite(matrix).all() or np.linalg.det(matrix) == 0:
             raise NativeInputError(f"Invalid bind matrix: {bone.name}")
 
     if (rest_name is None) == (rest_frame is None):
@@ -389,11 +411,10 @@ def load_native(
             raise NativeInputError(f"Unknown native animation: {name}")
 
     if frame_boundary == 'native-clamp':
-        # Count every emitted clip plus the model's single rest sample, before
-        # allocating any expanded indices/transforms. The source file is intact.
-        samples = 1 + sum(by_name[name]['end'] - by_name[name]['start'] + 1 for name in selected)
-        if samples * animation.header.bone_count > MAX_NATIVE_JOINT_FRAME_SAMPLES:
-            raise NativeInputError(f'Native sample export budget exceeds {MAX_NATIVE_JOINT_FRAME_SAMPLES} joint-frame samples')
+        clamped_frames = {name: max(0, by_name[name]['end'] - max(by_name[name]['start'], frames) + 1)
+                          for name in selected}
+        if sum(clamped_frames.values()) * animation.header.bone_count > MAX_CLAMPED_JOINT_FRAMES:
+            raise NativeInputError(f'Native sample export exceeds {MAX_CLAMPED_JOINT_FRAMES} clamped joint-frames')
 
     event_source, checked_event_path = _verify_event_source(event_path, events_absent, required_names, event_approvals,
         model_stem=rk_path.stem, mesh_names=[mesh.name for mesh in model.meshes])
@@ -458,14 +479,15 @@ def load_native(
             resolved_shader = properties.Shader or "rkshader"
             hair_uv = None
             if resolved_shader == "rkponyhair0":
-                hair_uv, sources, first_material = _hair_material(
+                hair_uv, clock_path = _hair_material(
                     rkm_path.parent, raw_fields, user_vector, model.materials[0].name)
-                dependencies.extend(sources)
+                if clock_path is not None:
+                    dependencies.append(clock_path)
+                    material_sources[-1]["clock_source_material"] = clock_path.name
                 if hair_program is None:
                     hair_program, program_files, mane_version = _hair_program(rk_path.parent, len(model.bones))
                     dependencies.extend(program_files)
                 material_sources[-1].update(shader_rule="native-user-vector-uv-offset",
-                                            clock_source_material=first_material,
                                             user_vector=dict(user_vector), hair_program=hair_program)
             elif resolved_shader == "rkshader_horn":
                 if any(name.startswith("UserVector") for name in raw_fields):
@@ -530,8 +552,8 @@ def load_native(
                 materials[-1]["native_hair_uv"] = hair_uv
                 if mane_version:
                     materials[-1]["native_mane"] = mane_version
-                if "clock" in hair_uv:
-                    materials[-1]["native_hair_clock_source"] = first_material
+                if clock_path is not None:
+                    materials[-1]["native_hair_clock_source"] = clock_path.name
             dependencies.extend(([rkm_path] if has_rkm else []) + texture_dependencies)
         triangles = np.array([[tri.x, tri.y, tri.z] for tri in mesh.triangles], dtype=np.int64)
         if not len(triangles):
@@ -546,11 +568,14 @@ def load_native(
 
     def transforms(start: int, end: int) -> dict[str, NDArray[np.float64]]:
         if end >= frames:
-            # CSV start/end remain untouched. Repeated output samples model
-            # native sampling of the last real source frame, not invented data.
-            indices = np.minimum(np.arange(start, end + 1, dtype=np.int64), frames - 1)
-            return {"translations": animation.translations[indices],
-                    "rotations_xyzw": animation.rotations_xyzw[indices]}
+            tail_count = end - max(start, frames) + 1
+
+            def with_tail(values: NDArray[np.float64]) -> NDArray[np.float64]:
+                tail = np.broadcast_to(values[-1], (tail_count, *values.shape[1:]))
+                return np.concatenate((values[start:], tail)) if start < frames else tail
+
+            return {"translations": with_tail(animation.translations),
+                    "rotations_xyzw": with_tail(animation.rotations_xyzw)}
         return {"translations": animation.translations[start:end + 1],
                 "rotations_xyzw": animation.rotations_xyzw[start:end + 1]}
 
@@ -584,7 +609,7 @@ def load_native(
             "source_frame_count": frames,
             "clips": [{"name": name, "declared_start": by_name[name]['start'],
                        "declared_end": by_name[name]['end'],
-                       "clamped_samples": max(0, by_name[name]['end'] - max(by_name[name]['start'], frames) + 1)}
+                       "clamped_samples": clamped_frames[name]}
                       for name in selected],
             "rest": {"name": rest_name, "declared_frame": declared_rest_frame, "sampled_frame": rest_frame}}
     if zero_weight_evidence is not None:

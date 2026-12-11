@@ -90,6 +90,14 @@ def prepare_additional_actor(obj: GameObject, owner_association: dict, report: d
     return cache[stem]
 
 
+def native_root_ordinal(bone_names: list[str], root_name: str | None) -> int | None:
+    """Resolve the declared Model.RootBone on this rig, including multi-root models."""
+    if not root_name:
+        return None
+    matches = [index for index, name in enumerate(bone_names) if name == root_name]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _native_rest_root(bundle: AssetBundle, identity: str, root_name: str | None) -> tuple[int, np.ndarray]:
     """Recover an exact native joint ordinal/global pose from our verified GLB.
 
@@ -104,9 +112,8 @@ def _native_rest_root(bundle: AssetBundle, identity: str, root_name: str | None)
     document = json.loads(data[20:20 + size])
     rig = document['extras']['atpRig']
     names = document['extras']['atpModel']['boneNames']
-    matches = [index for index, name in enumerate(names) if name == root_name]
-    _require(len(matches) == 1, 'Model.RootBone must resolve to one exact native joint')
-    ordinal = matches[0]
+    ordinal = native_root_ordinal(names, root_name)
+    _require(ordinal is not None, 'Model.RootBone must resolve to one exact native joint')
     _require(rig['key'] == row['rigKey'] and len(names) == len(rig['parents']) == len(rig['jointNodes']),
              'Generated owner rig metadata differs')
     coordinate_root = document['nodes'][0]
@@ -152,12 +159,13 @@ def attach_additional_actor(obj: GameObject, owner_bundle: AssetBundle, identity
     rotation = ground_x @ _native_y(0.7853981852531433) @ heading
     child_rotation = _native_y(1.5707963705062866) if locked else heading
     native = np.eye(4)
-    native[:3, :3] = (child_scale / owner_scale) * rotation.T @ child_rotation
+    relative_scale = child_scale / owner_scale
+    native[:3, :3] = relative_scale * rotation.T @ child_rotation
     native[:3, 3] = np.array([root[0], 0., root[2]]) + rotation.T @ np.array(
         [offset_x - 4., offset_y + 64., 0.]) / owner_scale
     # Express the native child-to-parent transform in the shared GLB basis.
     matrix = NATIVE_TO_GLTF @ native @ NATIVE_TO_GLTF
-    _require(np.isfinite(matrix).all() and abs(np.linalg.det(matrix[:3, :3])) > 1e-12,
+    _require(relative_scale > 0 and np.isfinite(matrix).all(),
              'Invalid AdditionalObject relative transform')
     public = {'model': child_row, 'transform': matrix.T.reshape(-1).tolist(),
               'parentRoot': root_ordinal, 'controller': CONTROLLER}
