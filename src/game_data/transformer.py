@@ -892,6 +892,7 @@ class Transformer:
                     id = theme.id,
                     name = self.translate_string(theme.get('Appearance', {}).get('Name', theme.id)),
                     image = {},
+                    music = theme.get('MaterialsOverride', {}).get('Music', ''),
                 )
                 
                 themes[theme.id] = theme_info
@@ -932,6 +933,8 @@ class Transformer:
                     index = index,
                     id = path.id,
                     name = self.translate_string(path.get('Name', {}).get('Unlocal', path.id)),
+                    is_eraser = path.get('Special', {}).get('IsPathEraser', False),
+                    permit_id = path.get('PermitID', {}).get('ID', ''),
                     image = {},
                 )
                 
@@ -1953,6 +1956,10 @@ class Transformer:
                     item = count.sub_object,
                     amount = count.value,
                 ))
+
+                if count.category == 'Activated' and count.sub_object in self.game_data.game_objects.theme.objects:
+                    theme = self.game_data.game_objects.theme.objects[count.sub_object]
+                    theme.quest = quest_info.category
 
             for event in quest.events.start:
                 quest_info.events.start.append(QuestDataTypes.QuestEvent(

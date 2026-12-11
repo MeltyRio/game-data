@@ -197,6 +197,7 @@ class ThemeType(GenericObjectType):
     season: str = ""
     shop_bonus: int = 0
     quest: str = ""
+    music: str = ''
     texture_suffix: str = ""
 
 
@@ -204,6 +205,8 @@ class PathType(GenericObjectType):
     category: Literal["path"] = "path"
     location: Location = "UNKNOWN"
     sprite: str = ""
+    is_eraser: bool = False
+    permit_id: str = ''
 
 
 class BoosterType(GenericObjectType):
