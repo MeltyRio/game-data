@@ -78,6 +78,18 @@ class AdditionalGeneration(unittest.TestCase):
         self.assertNotIn('source_tables', (self.dist/'models_3d.json').read_text())
         self.assertFalse(any(path.suffix == '.json' for path in (self.dist/'models/3d').iterdir()))
 
+    def test_parallel_companions_keep_owner_placement_and_share_animation_files(self):
+        self.prepare(another=True)
+        serial = self.generate(workers=1)
+        expected = (self.dist/'models_3d.json').read_bytes()
+        self.dist = self.root/'parallel'
+        parallel = self.generate(workers=2, cache_dir=self.root/'parallel-cache')
+        self.assertEqual(parallel['generation']['workers'], 2)
+        self.assertEqual(parallel['identities'], serial['identities'])
+        self.assertEqual((self.dist/'models_3d.json').read_bytes(), expected)
+        self.assertEqual(parallel['generation']['cache']['animations']['compiled'],
+                         serial['generation']['cache']['animations']['compiled'])
+
 
     def test_parent_book_idle_recomputes_placement_without_changing_child_assets(self):
         self.prepare()

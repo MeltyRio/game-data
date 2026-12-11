@@ -52,6 +52,7 @@ def upload_file(
     cache_control: str | None = None,
     *,
     strict: bool = False,
+    expected_sha256: str | None = None,
 ) -> str:
     metadata = {}
 
@@ -70,6 +71,8 @@ def upload_file(
         extra_args['CacheControl'] = cache_control
         
     hash = hashlib.sha256(data).hexdigest()
+    if expected_sha256 is not None and hash != expected_sha256:
+        raise ValueError(f'3D dependency digest mismatch: {key}')
 
     metadata['hash'] = hash
 
@@ -191,6 +194,7 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
             or catalogue['schemaVersion'] not in (1, 2, 3, 4) or not isinstance(catalogue.get('models'), dict)):
         raise ValueError('Unsupported 3D catalogue')
     shared_animations = animation_assets(catalogue)
+    checked_animation_rows: set[int] = set()
     assets: dict[str, ModelUploadAsset] = {}
     def asset(ref: object, name: str | None = None, *, fixed_model: bool = False, wardrobe: bool = False) -> None:
         if not isinstance(ref, dict):
@@ -228,15 +232,21 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
         ids = set()
         for reference in animations:
             animation = resolve_animation(reference, shared_animations)
-            asset(animation, animation.get('id') if isinstance(animation, dict) else None)
             name, label, duration = animation.get('id'), animation.get('name'), animation.get('duration')
             if (not isinstance(name, str) or not name or name in ids
                     or not isinstance(label, str) or not label
                     or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0
                     or (require_playable and duration == 0)
-                    or animation['rigKey'] != model['rigKey']):
+                    or animation.get('rigKey') != model['rigKey']):
                 raise ValueError('Invalid or incompatible 3D animation')
             ids.add(name)
+            # Compatibility and duplicate IDs belong to each actor. The asset
+            # and its native events belong to the shared catalogue row.
+            if type(reference) is int:
+                if reference in checked_animation_rows:
+                    continue
+                checked_animation_rows.add(reference)
+            asset(animation, name)
             if 'eventBinding' in animation:
                 binding = animation['eventBinding']
                 if (catalogue['schemaVersion'] != 4 or not isinstance(binding, dict)
@@ -330,7 +340,7 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
 
 def upload_model_asset(client: 'S3Client', bucket: str, dist_folder: Path, key: str, ref: ModelUploadAsset) -> str:
     return upload_file(client, bucket, (dist_folder/key).read_bytes(), key, 'model/gltf-binary',
-                       cache_control=ref['cache_control'], strict=True)
+                       cache_control=ref['cache_control'], strict=True, expected_sha256=ref['sha256'])
 
 
 def sync(dist_folder: str | Path, bucket: str) -> None:

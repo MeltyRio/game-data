@@ -3,16 +3,65 @@ from pathlib import Path
 import struct
 import io
 import json
+import multiprocessing
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from game_data.model_gen.converter.export import convert_native
 from game_data.model_gen.converter.animation_cache import AnimationCache
+from game_data.model_gen.converter.texture_cache import TextureCache
 from native_fixture import write_fixture
 
 
+def convert_shared(source, options, locks, cleanup_lock, start, results):
+    animations = AnimationCache(**options, locks=locks)
+    textures = TextureCache(source.parent/'textures', locks=locks, cleanup_lock=cleanup_lock)
+    start.wait(timeout=30)
+    for _ in range(2):
+        bundle = convert_native(source/'flag.rk', source/'flag.anim', source/'flag.csv', ['wave'],
+            identity='Synthetic', visible_meshes=['flag'], rest_name='rest', event_path=source/'flag.xml',
+            animation_filenames=True, animation_cache=animations, texture_cache=textures)
+        results.put((bundle.catalogue, animations.take_updates(), textures.take_updates()))
+
+
 class AnimationCaching(unittest.TestCase):
+    def test_processes_share_disk_entries_and_return_only_incremental_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_fixture(root/'native')
+            animations = AnimationCache(root/'animations', version='shared-test')
+            textures = TextureCache(root/'textures')
+            ctx = multiprocessing.get_context('spawn')
+            results = ctx.Queue()
+            args = (root/'native', animations.worker_options(), [ctx.Lock(), ctx.Lock()],
+                    ctx.Lock(), ctx.Barrier(2), results)
+            workers = [ctx.Process(target=convert_shared, args=args) for _ in range(2)]
+            for worker in workers:
+                worker.start()
+            catalogues = []
+            records_sent = 0
+            try:
+                for _ in range(4):
+                    catalogue, animation_delta, texture_delta = results.get(timeout=45)
+                    json.dumps(animation_delta)  # No GLB bytes or client in the result.
+                    records_sent += len(animation_delta[1])
+                    animations.merge_updates(animation_delta)
+                    textures.merge_updates(texture_delta)
+                    catalogues.append(catalogue)
+            finally:
+                for worker in workers:
+                    worker.join()
+                results.close()
+            self.assertTrue(all(worker.exitcode == 0 for worker in workers))
+            self.assertTrue(all(row == catalogues[0] for row in catalogues))
+            self.assertEqual(records_sent, 2)
+            self.assertEqual(len(animations.records), 1)
+            self.assertEqual(animations.stats['compiled'], 1)
+            self.assertEqual(animations.stats['disk_hits'], 1)
+            self.assertEqual(animations.stats['memory_hits'], 2)
+            self.assertEqual((textures.writes, textures.misses, textures.hits), (1, 1, 3))
+
     def test_cold_warm_source_change_and_cache_version(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -93,6 +142,8 @@ class AnimationCaching(unittest.TestCase):
                         with patch('game_data.model_gen.converter.animation_cache.animation_glb',
                                    side_effect=AssertionError('cache hit must not encode')):
                             actual, reused = cache.compile(native, row, rig, named=True)
+                        with patch('game_data.model_gen.converter.animation_cache._json',
+                                   side_effect=AssertionError('memory hit serialized a persistent cache key')):
                             memory = cache.compile(native, row, rig, named=True)
                         self.assertEqual(actual, expected)
                         self.assertEqual(json.dumps(actual), json.dumps(expected))
@@ -177,6 +228,20 @@ class AnimationCaching(unittest.TestCase):
             self.assertEqual(warm.compile(native, row, rig, named=True), (ref, data))
             self.assertEqual(warm.stats['remote_hits'], 1)
             self.assertEqual(warm.stats['compiled'], 0)
+            def open_reader():
+                clients.append(bucket)
+                return bucket
+            clients = []
+            remote = AnimationCache(root/'worker')
+            remote.load_remote(bucket, 'local-test', worker_client_factory=open_reader)
+            worker = AnimationCache(**remote.worker_options())
+            self.assertIsNone(worker.client)
+            self.assertEqual(clients, [])
+            self.assertEqual(worker.compile(native, row, rig, named=True), (ref, data))
+            self.assertEqual(clients, [bucket])
+            self.assertEqual(worker.stats['remote_hits'], 1)
+            self.assertEqual(worker.take_updates()[1], {}, 'the parent already has this remote record')
+            self.assertEqual(bucket.writes, [INDEX_KEY])
             del bucket.objects[ref['path']]
             missing = AnimationCache(root/'missing')
             missing.load_remote(bucket, 'local-test')

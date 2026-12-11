@@ -45,6 +45,18 @@ class TextureCacheTests(unittest.TestCase):
         with Image.open(io.BytesIO(second[0])) as image:
             self.assertEqual(image.getpixel((1, 1)), (10, 20, 30, 255))
 
+    def test_worker_updates_include_recovery_and_reset_between_batches(self):
+        parent = self.cache()
+        worker = self.cache()
+        self.read(worker)
+        parent.merge_updates(worker.take_updates())
+        entry, = worker.directory.glob('*.pngcache')
+        entry.write_bytes(b'broken')
+        self.read(worker)
+        parent.merge_updates(worker.take_updates())
+        parent.merge_updates(worker.take_updates())
+        self.assertEqual((parent.misses, parent.writes, parent.invalid_entries), (2, 2, 1))
+
     def test_source_content_alpha_content_and_settings_invalidate(self):
         alpha = self.root / 'source.alpha.pvr'
         alpha.write_bytes(b'first alpha')

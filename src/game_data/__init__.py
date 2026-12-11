@@ -1,6 +1,7 @@
 # PYTHON_ARGCOMPLETE_OK
 
 from argparse import ArgumentParser
+from functools import partial
 import io
 import json
 import mimetypes
@@ -84,6 +85,7 @@ def build_cdn(
     skip: list[str] | None = None,
     ffdec: str = 'ffdec',
     force: bool = False,
+    model_workers: int | None = None,
 ) -> bool | None:
     BUCKET = os.environ.get('S3_BUCKET')
     PRIVATE_BUCKET = os.environ.get('PRIVATE_S3_BUCKET')
@@ -374,7 +376,8 @@ def build_cdn(
             }
             model_cache = AnimationCache(raw_dir/'model-cache/animations')
             if s3_client and BUCKET:
-                model_cache.load_remote(s3_client, BUCKET)
+                # Workers only read existing assets. The parent owns bucket setup and publication.
+                model_cache.load_remote(s3_client, BUCKET, worker_client_factory=partial(get_s3_client, bucket=''))
             report = generate_models(
                 native_objects, extracted_dir, dist_dir, raw_dir/'model-associations.json',
                 campaign=campaign, public_identities=public_identities,
@@ -382,6 +385,7 @@ def build_cdn(
                                for identity, costume in game_data.game_objects.costume.objects.items()
                                if costume.pony},
                 animation_cache=model_cache,
+                workers=model_workers,
             )
             console.print(report['summary'])
 
@@ -485,6 +489,12 @@ def create_argparser():
     )
 
     build.add_argument(
+        '--model-workers',
+        type=int,
+        help='Number of parallel 3D conversion processes (automatic by default, 1 for serial).',
+    )
+
+    build.add_argument(
         '--ffdec',
         dest = 'ffdec',
         help = 'Path to ffdec.jar',
@@ -526,6 +536,8 @@ def main() -> bool | None:
     argparser = create_argparser()
 
     args = argparser.parse_args()
+    if args.command == 'build' and args.model_workers is not None and args.model_workers < 1:
+        argparser.error('--model-workers must be positive')
 
     if args.env:
         set_mode(prod = args.env == 'prod')
@@ -546,6 +558,7 @@ def main() -> bool | None:
                 skip = args.skip,
                 ffdec = args.ffdec,
                 force = args.force,
+                model_workers = args.model_workers,
             )
     
             peak_memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024

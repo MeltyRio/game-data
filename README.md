@@ -106,6 +106,12 @@ See [source associations, scope, safe tests and publication](docs/3d-resource-as
 Use `--skip model_gen` to skip this stage; generated resources share the existing
 dist directory, sync process and root manifest.
 
+The build converts models in parallel by default. Use `--model-workers N` to
+choose a process count or `--model-workers 1` for serial conversion. Automatic
+sizing considers CPU count, memory and the number of eligible entries. It uses
+one process when the platform cannot report physical memory. Lower
+the count on a busy machine or in a container with a smaller resource budget.
+
 Animations are compiled once per compatible source rig/clip and reused across
 models. The stage displays progress and reports cache hits and compilations.
 Local animation and encoded-texture caches live under `raw/model-cache`, outside

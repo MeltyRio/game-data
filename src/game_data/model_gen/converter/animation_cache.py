@@ -1,5 +1,7 @@
 """Reusable skeletal GLBs; model-specific event bindings are not cached here."""
 from collections import OrderedDict
+from collections.abc import Callable
+from contextlib import nullcontext
 import hashlib
 from importlib import metadata
 import json
@@ -36,20 +38,46 @@ class AnimationCache:
     An explicit encoder version plus NumPy/Luna versions invalidate compiled entries.
     """
     def __init__(self, directory: str | Path, *, version: str = 'skeletal-glb-v2',
-                 memory_bytes: int = 64 * 1024**2, decoded_bytes: int = 128 * 1024**2) -> None:
+                 memory_bytes: int = 64 * 1024**2, decoded_bytes: int = 128 * 1024**2,
+                 locks=(), records: dict | None = None, bucket: str | None = None,
+                 worker_client_factory: Callable[[], S3Client] | None = None) -> None:
         self.directory = Path(directory)
         self.memory_bytes, self.decoded_bytes = memory_bytes, decoded_bytes
         luna = metadata.distribution('luna-kit')
         self.version = [version, np.__version__, luna.version, luna.read_text('direct_url.json')]
-        self.memory: OrderedDict[str, tuple[dict, bytes]] = OrderedDict()
+        self.memory: OrderedDict[tuple, tuple[dict, bytes]] = OrderedDict()
+        self.memory_used = 0
         self.decoded: OrderedDict[str, NativeAnimation] = OrderedDict()
         self.fingerprints: dict[Path, str] = {}
-        self.records: dict[str, dict] = {}
+        self.records: dict[str, dict] = dict(records or {})
+        self._locks = locks
+        self._updates: dict = {}
+        self._collect_updates = records is not None
         self.client: S3Client | None = None
-        self.bucket: str | None = None
+        self.bucket = bucket
+        self.worker_client_factory = worker_client_factory
         self.stats = dict(memory_hits=0, disk_hits=0, remote_hits=0, misses=0,
                           compiled=0, decode_hits=0, decoded=0, corrupt=0, cache_errors=0,
                           compile_seconds=0., decode_seconds=0.)
+
+    def worker_options(self) -> dict:
+        # Send only the remote lookup table, never the live client or decoded assets.
+        return dict(directory=self.directory, version=self.version[0], memory_bytes=self.memory_bytes,
+                    decoded_bytes=self.decoded_bytes, records=self.records if self.worker_client_factory else {},
+                    bucket=self.bucket, worker_client_factory=self.worker_client_factory)
+
+    def take_updates(self) -> tuple[dict, dict]:
+        """Drain one worker batch without discarding its decoded inputs or known references."""
+        stats, records = self.stats, self._updates
+        self.stats = dict.fromkeys(stats, 0)
+        self._updates = {}
+        return stats, records
+
+    def merge_updates(self, updates: tuple[dict, dict]) -> None:
+        stats, records = updates
+        self.records.update(records)
+        for key, value in stats.items():
+            self.stats[key] += value
 
     def digest(self, path: Path) -> str:
         """Identify each ANIM once; extracted sources stay fixed during a build."""
@@ -75,8 +103,10 @@ class AnimationCache:
                 self.decoded.popitem(last=False)
         return result
 
-    def load_remote(self, client: S3Client, bucket: str) -> None:
+    def load_remote(self, client: S3Client, bucket: str, *,
+                    worker_client_factory: Callable[[], S3Client] | None = None) -> None:
         self.client, self.bucket = client, bucket
+        self.worker_client_factory = worker_client_factory
         try:
             response = client.get_object(Bucket=bucket, Key=INDEX_KEY)
             with response['Body'] as body:
@@ -132,14 +162,6 @@ class AnimationCache:
         result['path'] = animation_path(ref['sha256'], row['name'] if named else None)
         return result
 
-    def _remember(self, key: str, ref: dict, data: bytes) -> None:
-        self.records[key] = {'key': key, 'asset': ref}
-        if len(data) <= self.memory_bytes:
-            self.memory[key] = (ref, data)
-            self.memory.move_to_end(key)
-            while sum(len(data) for _, data in self.memory.values()) > self.memory_bytes:
-                self.memory.popitem(last=False)
-
     def _write(self, key: str, ref: dict, data: bytes) -> None:
         temporary = None
         try:
@@ -164,13 +186,33 @@ class AnimationCache:
         # Rig includes the exact ANIM digest and parent layout. Bone names and
         # bind matrices are model-only; the GLB uses ordinal joint names.
         # XML events/mesh masks are validated per model and emitted separately.
-        key = hashlib.sha256(_json([self.version, rig.key, row['name'], row['start'], row['end'], row['fps'],
-            native['provenance'].get('native_frame_boundary', {}).get('policy', 'reject'), named])).hexdigest()
-        if key in self.memory:
+        memory_key = (rig.key, row['name'], row['start'], row['end'], row['fps'],
+                      native['provenance'].get('native_frame_boundary', {}).get('policy', 'reject'), named)
+        if memory_key in self.memory:
             self.stats['memory_hits'] += 1
-            self.memory.move_to_end(key)
-            ref, data = self.memory[key]
+            self.memory.move_to_end(memory_key)
+            ref, data = self.memory[memory_key]
             return dict(ref), data
+
+        key = hashlib.sha256(_json([self.version, *memory_key])).hexdigest()
+        # A previous holder may have populated the shared disk entry while we waited.
+        locks = self._locks
+        with locks[int(key, 16) % len(locks)] if locks else nullcontext():
+            ref, data = self._load_or_compile(key, row, rig, named)
+
+        record = {'key': key, 'asset': ref}
+        if self._collect_updates and self.records.get(key) != record:
+            self._updates[key] = record
+        self.records[key] = record
+        if len(data) <= self.memory_bytes:
+            self.memory[memory_key] = (ref, data)
+            self.memory_used += len(data)
+            while self.memory_used > self.memory_bytes:
+                _, (_, evicted) = self.memory.popitem(last=False)
+                self.memory_used -= len(evicted)
+        return dict(ref), data
+
+    def _load_or_compile(self, key: str, row: NativeClip, rig: Rig, named: bool) -> tuple[dict, bytes]:
         path = self.directory/(key + '.entry')
         try:
             with path.open('rb') as handle:
@@ -183,13 +225,12 @@ class AnimationCache:
                 ref = entry['asset']
             ref = self._validate(ref, data, rig, row, named)
             self.stats['disk_hits'] += 1
-            self._remember(key, ref, data)
-            return dict(ref), data
+            return ref, data
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error):
             self.stats['corrupt'] += 1
-        if self.client is not None and key in self.records:
+        if key in self.records and (self.client is not None or self.worker_client_factory is not None):
             try:
                 entry = self.records[key]
                 if not isinstance(entry, dict) or entry.get('key') != key:
@@ -197,14 +238,15 @@ class AnimationCache:
                 ref = entry['asset']
                 if not asset_path_matches(ref.get('path'), ref.get('sha256'), row['name'] if named else None):
                     raise ValueError('Invalid remote animation cache path')
+                if self.client is None:
+                    self.client = self.worker_client_factory()
                 response = self.client.get_object(Bucket=self.bucket, Key=ref['path'])
                 with response['Body'] as body:
                     data = body.read()
                 ref = self._validate(ref, data, rig, row, named)
                 self.stats['remote_hits'] += 1
                 self._write(key, ref, data)
-                self._remember(key, ref, data)
-                return dict(ref), data
+                return ref, data
             except Exception as error:
                 self._error('Animation cache asset unavailable; rebuilding', error)
         self.stats['misses'] += 1
@@ -218,5 +260,4 @@ class AnimationCache:
                    bytes=len(data), rigKey=rig.key, id=row['name'], name=row['name'],
                    duration=len(row['translations']) / row['fps'])
         self._write(key, ref, data)
-        self._remember(key, ref, data)
-        return dict(ref), data
+        return ref, data

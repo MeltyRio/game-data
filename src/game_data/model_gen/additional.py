@@ -57,6 +57,8 @@ def prepare_additional_actor(obj: GameObject, owner_association: dict, report: d
     stem = source['resource_stem']
     _require(source.get('model') == stem + '.rk' and source.get('animation') == stem + '.anim'
              and source.get('csv', {}).get('file') == stem + '.csv', 'AdditionalObject source stem mismatch')
+    if stem in cache:
+        return cache[stem]
     # Discovery stays strict. This independently established native controller
     # uses clamped source sampling, so revalidate its entire original CSV with
     # the same shared parser and an explicit policy, never filtered audit rows.
@@ -74,18 +76,17 @@ def prepare_additional_actor(obj: GameObject, owner_association: dict, report: d
              'AdditionalObject requires every original CSV index to be valid and unambiguous')
     # The declaration is only model placement. Do not interpret Animation as a
     # clip name: real declarations also use non-clip labels in that field.
-    if stem not in cache:
-        identity = 'AdditionalObject:' + stem
-        bundle = convert_native(folder/source['model'], folder/source['animation'],
-            folder/source['csv']['file'], [clip['name'] for clip in clips], identity=identity,
-            visible_meshes=report['models'][source['model']]['meshes'],
-            rest_name=clips[0]['name'], events_absent=True, frame_boundary='native-clamp',
-            animation_filenames=True, animation_cache=animation_cache, texture_cache=texture_cache,
-            rk_model=rk_model)
-        _require([row['id'] for row in bundle.catalogue['models'][identity]['animations']]
-                 == [clip['name'] for clip in clips],
-                 'AdditionalObject requires every original CSV animation in its original order')
-        cache[stem] = (bundle, bundle.catalogue['models'][identity])
+    identity = 'AdditionalObject:' + stem
+    bundle = convert_native(folder/source['model'], folder/source['animation'],
+        folder/source['csv']['file'], [clip['name'] for clip in clips], identity=identity,
+        visible_meshes=report['models'][source['model']]['meshes'],
+        rest_name=clips[0]['name'], events_absent=True, frame_boundary='native-clamp',
+        animation_filenames=True, animation_cache=animation_cache, texture_cache=texture_cache,
+        rk_model=rk_model)
+    _require([row['id'] for row in bundle.catalogue['models'][identity]['animations']]
+             == [clip['name'] for clip in clips],
+             'AdditionalObject requires every original CSV animation in its original order')
+    cache[stem] = (bundle, bundle.catalogue['models'][identity])
     return cache[stem]
 
 

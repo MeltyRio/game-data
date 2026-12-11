@@ -189,6 +189,23 @@ class ModelSync(unittest.TestCase):
             self.assertEqual(writes.count(ref['path']), 1)
             self.assertLess(writes.index(ref['path']), writes.index('models_3d.json'))
 
+    def test_shared_animation_keeps_per_actor_constraints(self):
+        self.add_additional_actor()
+        self.catalogue = compact_animations(self.catalogue)
+        parent = self.catalogue['models']['Pony_Test']
+        child = parent['additionalActor']['model']
+        child['animations'] = parent['animations'].copy()
+        self.save_catalogue()
+        with self.assertRaisesRegex(ValueError, 'incompatible 3D animation'):
+            self.code['prepare_model_upload'](self.dist)
+        child['rigKey'] = parent['rigKey']
+        self.save_catalogue()
+        self.code['prepare_model_upload'](self.dist)
+        self.catalogue['animationAssets'][0]['duration'] = 0
+        self.save_catalogue()
+        with self.assertRaisesRegex(ValueError, 'incompatible 3D animation'):
+            self.code['prepare_model_upload'](self.dist)
+
     def test_invalid_compact_animation_references_do_not_upload(self):
         self.catalogue = compact_animations(self.catalogue)
         self.model = self.catalogue['models']['Pony_Test']
@@ -266,6 +283,18 @@ class ModelSync(unittest.TestCase):
         self.client.fail_put.add(self.model['path'])
         with self.assertRaisesRegex(RuntimeError, 'put failure'):
             self.run_sync()
+        self.assertNotIn('models_3d.json', self.writes())
+        self.assert_old_manifest()
+
+
+    def test_equal_size_corruption_cannot_publish_asset_or_catalogue(self):
+        key = self.animation['path']
+        path = self.dist/key
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b'animation', b'altered!!'))
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            self.run_sync()
+        self.assertNotIn(key, self.writes())
         self.assertNotIn('models_3d.json', self.writes())
         self.assert_old_manifest()
 

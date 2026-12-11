@@ -69,7 +69,7 @@ class Pipeline(unittest.TestCase):
         self.writer.assert_called_once_with(self.objects,self.root/'raw/extracted',self.root/'dist',
             self.root/'raw/model-associations.json',campaign=self.transformer.defaultGameCampaign,
             public_identities={'pony_id','pet_id','costume_id'}, outfit_owners={'costume_id': 'pony_id'},
-            animation_cache=ANY)
+            animation_cache=ANY, workers=None)
         self.globals['GameObjectData'].assert_not_called()
         self.transformer.start.assert_called_once()
         self.transformer.save.assert_called_once()
@@ -95,6 +95,11 @@ class Pipeline(unittest.TestCase):
                 self.writer.assert_called_once()
                 self.assertEqual(self.writer.call_args.kwargs['public_identities'], expected)
                 self.assertEqual(self.game_data, before)
+
+    def test_build_passes_explicit_worker_count(self):
+        self.assertTrue(self.globals['build_cdn'](self.root/'raw', self.root/'dist', 'test', False,
+            self.root/'overrides', skip=['download', 'extract'], model_workers=2))
+        self.assertEqual(self.writer.call_args.kwargs['workers'], 2)
 
 
     def prepare_extraction(self, *, rkm=True, extra_files=None, mixed=False):

@@ -7,6 +7,8 @@ Cache I/O failure is a miss and cannot invalidate a successful native conversion
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from contextlib import nullcontext
+from functools import cache
 import hashlib
 import io
 from importlib import metadata
@@ -21,6 +23,7 @@ from PIL import Image, features
 _HEADER = struct.Struct('>8s32sIIQ')
 _MAGIC = b'ATPTEX02'
 _MAX_ENTRY_BYTES = 64 * 1024 * 1024
+_COUNTERS = ('hits', 'misses', 'writes', 'invalid_entries', 'io_errors')
 
 
 def _decoder_fingerprint() -> str:
@@ -30,24 +33,43 @@ def _decoder_fingerprint() -> str:
     return json.dumps(versions, sort_keys=True)
 
 
+def _source_digest(path: Path) -> bytes:
+    with path.open('rb') as source:
+        return hashlib.file_digest(source, 'sha256').digest()
+
+
 class TextureCache:
     """One generation's handle to a persistent encoded-PNG cache directory."""
 
-    def __init__(self, directory: str | Path, max_bytes: int = 512 * 1024 * 1024) -> None:
+    def __init__(self, directory: str | Path, max_bytes: int = 512 * 1024 * 1024, *,
+                 locks=(), cleanup_lock=None, fixed_sources: bool = False) -> None:
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
             raise ValueError('Texture cache byte budget must be a nonnegative integer')
         self.directory = Path(directory)
         self.max_bytes = max_bytes
         self._decoder = _decoder_fingerprint()
+        # A generator reads one fixed extraction. Standalone callers can edit sources between calls.
+        self._source_digest = cache(_source_digest) if fixed_sources else _source_digest
+        self._locks = locks
+        self._cleanup_lock = cleanup_lock if cleanup_lock is not None else nullcontext()
         self.hits = self.misses = self.writes = 0
         self.invalid_entries = self.io_errors = 0
+
+    def take_updates(self) -> dict:
+        counts = {name: getattr(self, name) for name in _COUNTERS}
+        for name in counts:
+            setattr(self, name, 0)
+        return counts
+
+    def merge_updates(self, updates: dict) -> None:
+        for name, value in updates.items():
+            setattr(self, name, getattr(self, name) + value)
 
     def _key(self, sources: tuple[Path, ...], settings: str) -> bytes:
         digest = hashlib.sha256()
         digest.update(json.dumps([1, self._decoder, settings, len(sources)]).encode())
         for path in sources:
-            with path.open('rb') as source:
-                digest.update(hashlib.file_digest(source, 'sha256').digest())
+            digest.update(self._source_digest(path))
         return digest.digest()
 
     def _read(self, path: Path, key: bytes) -> tuple[bytes, int, int] | None:
@@ -74,7 +96,7 @@ class TextureCache:
             self.invalid_entries += 1
             return None
         try:
-            path.touch()
+            os.utime(path, None)  # Don't recreate a file evicted since the read.
         except OSError:
             self.io_errors += 1
         return png, width, height
@@ -91,23 +113,11 @@ class TextureCache:
                 temporary = Path(handle.name)
                 handle.write(_HEADER.pack(_MAGIC, key, width, height, len(png)))
                 handle.write(png)
-            os.replace(temporary, path)
-            temporary = None
-            self.writes += 1
-            # Sweep persisted entries too, including those from previous runs.
-            entries = []
-            for entry in self.directory.glob('*.pngcache'):
-                try:
-                    stat = entry.stat()
-                except FileNotFoundError:
-                    continue
-                entries.append((stat.st_mtime_ns, entry, stat.st_size))
-            total = sum(row[2] for row in entries)
-            for _, entry, entry_size in sorted(entries):
-                if total <= self.max_bytes:
-                    break
-                entry.unlink(missing_ok=True)
-                total -= entry_size
+            with self._cleanup_lock:
+                os.replace(temporary, path)
+                temporary = None
+                self.writes += 1
+                self._evict()
         except OSError:
             self.io_errors += 1
         finally:
@@ -116,6 +126,22 @@ class TextureCache:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     self.io_errors += 1
+
+    def _evict(self) -> None:
+        # Sweep persisted entries too, including those from previous runs.
+        entries = []
+        for entry in self.directory.glob('*.pngcache'):
+            try:
+                stat = entry.stat()
+            except FileNotFoundError:
+                continue
+            entries.append((stat.st_mtime_ns, entry, stat.st_size))
+        total = sum(row[2] for row in entries)
+        for _, entry, entry_size in sorted(entries):
+            if total <= self.max_bytes:
+                break
+            entry.unlink(missing_ok=True)
+            total -= entry_size
 
     def get_or_decode(self, sources: Collection[Path], *, settings: str,
                       decode: Callable[[], tuple[bytes, int, int]]) -> tuple[bytes, int, int]:
@@ -130,11 +156,13 @@ class TextureCache:
             self.misses += 1
             return decode()
         path = self.directory / (key.hex() + '.pngcache')
-        cached = self._read(path, key)
-        if cached is not None:
-            self.hits += 1
-            return cached
-        self.misses += 1
-        result = decode()
-        self._write(path, key, result)
-        return result
+        locks = self._locks
+        with locks[int.from_bytes(key, 'big') % len(locks)] if locks else nullcontext():
+            cached = self._read(path, key)
+            if cached is not None:
+                self.hits += 1
+                return cached
+            self.misses += 1
+            result = decode()
+            self._write(path, key, result)
+            return result
