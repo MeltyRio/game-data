@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import struct
 from typing import TYPE_CHECKING
+import warnings
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -59,9 +60,14 @@ def reward_models(native: GameObjectData, models: dict[str, dict], assets: Path,
         clips = (resolve_animation(ref, animations) for ref in models[identity]['animations'])
         clip = next((entry for entry in clips if entry['id'] == ANIMATION), None)
         if clip and reaches_callback(clip['path']):
-            scale = float(pony.get('Model', {}).get('Scale', 0)) or 1
-            if not math.isfinite(scale) or scale <= 0:
-                raise NativeInputError('Invalid reward model scale: ' + identity)
+            raw_scale = pony.get('Model', {}).get('Scale', 0)
+            try:
+                scale = float(raw_scale) or 1
+            except (TypeError, ValueError):
+                scale = None
+            if scale is None or not math.isfinite(scale) or scale <= 0:
+                warnings.warn(f'Invalid reward model scale for {identity}: {raw_scale!r}', RuntimeWarning)
+                continue
             result[identity] = scale
     return result
 
@@ -73,7 +79,7 @@ def attach_princess_rewards(native: GameObjectData, models: dict[str, dict], fol
         return {}
     try:
         raw = reward_glb(native, folder)
-    except (ValueError, KeyError, ET.ParseError) as error:
+    except (OSError, ValueError, KeyError, ET.ParseError) as error:
         raise RewardSourceError(str(error)) from error
     digest = hashlib.sha256(raw).hexdigest()
     path = asset_path(digest)
@@ -192,8 +198,12 @@ def reward_glb(native: GameObjectData, folder: Path) -> bytes:
 
     @cache
     def texture(name: str) -> int:
+        try:
+            png = _texture_png(folder, name)
+        except (OSError, SyntaxError, AssertionError, struct.error, NotImplementedError) as error:
+            raise NativeInputError(f'Cannot decode reward texture {name}: {error}') from error
         index = len(glb.document['images'])
-        glb.document['images'].append({'bufferView': glb.view(_texture_png(folder, name)), 'mimeType': 'image/png'})
+        glb.document['images'].append({'bufferView': glb.view(png), 'mimeType': 'image/png'})
         glb.document['textures'].append({'source': index, 'sampler': 0})
         return index
 

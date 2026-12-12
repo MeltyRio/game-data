@@ -25,6 +25,11 @@ class PrincessRewardTests(unittest.TestCase):
                               for key, ai, scale in [('A', 2, 1.5), ('B', 1, 1.5), ('C', 2, 0)]}}
             models = {key: {'animations': [clip]} for key, clip in [('A', 1), ('B', 1), ('C', 0)]}
             self.assertEqual(reward_models(native, models, root, animations), {'A': 1.5})
+            models['C']['animations'] = [1]
+            for bad_scale in (-1, 'invalid'):
+                native['Pony']['A']['Model']['Scale'] = bad_scale
+                with self.subTest(scale=bad_scale), self.assertWarnsRegex(RuntimeWarning, 'scale.*A'):
+                    self.assertEqual(reward_models(native, models, root, animations), {'C': 1})
 
     def test_reward_emitter_pool_covers_one_lifetime_up_to_its_finite_count(self):
         with tempfile.TemporaryDirectory() as tmp:

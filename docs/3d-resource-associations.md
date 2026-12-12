@@ -548,9 +548,11 @@ or emitter's integer `texture` selects an embedded glTF texture. For both rate-b
 emitters, the native pool holds one lifetime of emissions, rounded up and limited
 by any positive total particle count (11.4.2a, `0x82213c–0x822164`). The actor
 binding keeps the action reusable by other ponies. This viewer effect only
-reproduces the visual reward. Missing or unsupported shared reward artwork
-is reported in the build output and in the private generation report.
-The character models and their skeletal actions can still be published.
+reproduces the visual reward. An invalid model scale skips that pony's reward
+and emits a warning. If shared artwork cannot be read or decoded, the build
+omits the shared reward and reports the reason in the console
+and private generation report. Models and actions remain available. A failure to
+write the generated reward GLB still stops the build.
 
 The producer verifies that source Open/Closed groups both resolve, are distinct,
 and agree with the default eye mask, then records that `blink` capability in the

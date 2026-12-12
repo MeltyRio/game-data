@@ -51,7 +51,7 @@ class ModelGeneration(unittest.TestCase):
         return model_gen.generate_models(self.objects, self.native, self.dist, self.report,
             campaign=kwargs.pop('campaign', self.campaign), **kwargs)
 
-    def test_missing_princess_artwork_preserves_the_model_and_action(self):
+    def test_unavailable_princess_artwork_preserves_the_model_and_action(self):
         pony = self.objects['Pony']['Synthetic_Flag']
         pony['AI'] = {'Special_AI': 2}
         anim = bytearray((self.native/'flag.anim').read_bytes())
@@ -59,15 +59,31 @@ class ModelGeneration(unittest.TestCase):
         struct.pack_into('<I', anim, 84, 92)
         (self.native/'flag.anim').write_bytes(anim)
         (self.native/'flag.csv').write_text('gen_interact_centre_01,0,91,15\n')
-        # This source set has a valid callback but no shared reward artwork.
         (self.native/'global_defines.xml').write_text('<Game><Princess SpawnRewardCount="1"/></Game>')
         self.objects['Consumable'] = {'Consumable_Shard_Loyalty': {
-            'Graphic': {'Sprite': 'absent', 'Frame': 'shard', 'Scale': 1}}}
-        report = self.generate()
-        model = self.catalogue()['models']['Synthetic_Flag']
-        self.assertIn('gen_interact_centre_01', [clip['id'] for clip in model['animations']])
-        self.assertNotIn('princessReward', model)
-        self.assertIn('absent.sprite', report['generation']['princess_reward_unavailable'])
+            'Graphic': {'Sprite': 'currency', 'Frame': 'shard', 'Scale': 1}}}
+        (self.native/'currency.sprite').write_text('''
+            IMAGE 0x0000 "currency.png" // size: 2 x 2
+            MD 0x1000 MD_IMAGE 0 0 0 2 2
+            FRAME "a" { 0x2000 FM 0x1000 0 0 }
+            ANIM "shard" {
+                0x3000
+                AF 0x2000 1 0 0
+            }''')
+        for texture in (None, 'currency.png', 'currency.pvr'):
+            with self.subTest(texture=texture):
+                if texture:
+                    (self.native/texture).write_bytes(b'bad')
+                try:
+                    report = self.generate()
+                finally:
+                    if texture:
+                        (self.native/texture).unlink()
+                model = self.catalogue()['models']['Synthetic_Flag']
+                self.assertIn('gen_interact_centre_01', [clip['id'] for clip in model['animations']])
+                self.assertNotIn('princessReward', model)
+                expected = 'Cannot decode reward texture currency' if texture else 'Missing native dependency: currency.png'
+                self.assertIn(expected, report['generation']['princess_reward_unavailable'])
 
     def catalogue(self):
         catalogue = json.loads((self.dist/'models_3d.json').read_text())
