@@ -8,11 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 from contextlib import nullcontext
+from ctypes import c_int64
 from functools import cache
 import hashlib
+import heapq
 import io
 from importlib import metadata
 import json
+from multiprocessing.sharedctypes import Synchronized
 import os
 from pathlib import Path
 import struct
@@ -42,7 +45,7 @@ class TextureCache:
     """One generation's handle to a persistent encoded-PNG cache directory."""
 
     def __init__(self, directory: str | Path, max_bytes: int = 512 * 1024 * 1024, *,
-                 locks=(), cleanup_lock=None, fixed_sources: bool = False) -> None:
+                 locks=(), shared_bytes: Synchronized | None = None, fixed_sources: bool = False) -> None:
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
             raise ValueError('Texture cache byte budget must be a nonnegative integer')
         self.directory = Path(directory)
@@ -51,7 +54,8 @@ class TextureCache:
         # A generator reads one fixed extraction. Standalone callers can edit sources between calls.
         self._source_digest = cache(_source_digest) if fixed_sources else _source_digest
         self._locks = locks
-        self._cleanup_lock = cleanup_lock if cleanup_lock is not None else nullcontext()
+        self._cleanup_lock = shared_bytes.get_lock() if shared_bytes is not None else nullcontext()
+        self._used_bytes = shared_bytes.get_obj() if shared_bytes is not None else c_int64(-1)
         self.hits = self.misses = self.writes = 0
         self.invalid_entries = self.io_errors = 0
 
@@ -114,10 +118,17 @@ class TextureCache:
                 handle.write(_HEADER.pack(_MAGIC, key, width, height, len(png)))
                 handle.write(png)
             with self._cleanup_lock:
+                used = self._used_bytes.value
+                # Count persisted entries on the first write. A damaged entry may have changed size.
+                recount = used < 0 or used + size > self.max_bytes or path.exists()
                 os.replace(temporary, path)
                 temporary = None
                 self.writes += 1
-                self._evict()
+                if recount:
+                    self._used_bytes.value = -1  # Retry the count after a failed cleanup.
+                    self._used_bytes.value = self._prune()
+                else:
+                    self._used_bytes.value = used + size
         except OSError:
             self.io_errors += 1
         finally:
@@ -127,21 +138,24 @@ class TextureCache:
                 except OSError:
                     self.io_errors += 1
 
-    def _evict(self) -> None:
-        # Sweep persisted entries too, including those from previous runs.
+    def _prune(self) -> int:
         entries = []
+        total = 0
         for entry in self.directory.glob('*.pngcache'):
             try:
                 stat = entry.stat()
             except FileNotFoundError:
                 continue
             entries.append((stat.st_mtime_ns, entry, stat.st_size))
-        total = sum(row[2] for row in entries)
-        for _, entry, entry_size in sorted(entries):
-            if total <= self.max_bytes:
-                break
+            total += stat.st_size
+        if total <= self.max_bytes:
+            return total
+        heapq.heapify(entries)
+        while total > self.max_bytes:
+            _, entry, entry_size = heapq.heappop(entries)
             entry.unlink(missing_ok=True)
             total -= entry_size
+        return total
 
     def get_or_decode(self, sources: Collection[Path], *, settings: str,
                       decode: Callable[[], tuple[bytes, int, int]]) -> tuple[bytes, int, int]:

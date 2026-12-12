@@ -174,12 +174,17 @@ outside `dist` and is never included in the published asset closure.
 
 Keys include exact primary/alpha file content, the conversion recipe, Luna's
 version/VCS origin, Pillow, texture2ddecoder and PNG zlib versions. Entries contain
-encoded PNG bytes and dimensions, not retained decoded images. A hit checks
-the entry header and length without decoding or hashing the PNG again. Writes replace
-one complete entry atomically, prune oldest entries to the byte budget, and skip
-entries larger than 64 MiB. Invalid headers, truncated entries or cache I/O failures fall back to
-source conversion; generation diagnostics count hits, misses, writes, invalid
-entries and I/O errors. Extracted inputs must stay fixed for the duration of a build.
+encoded PNG bytes and dimensions. A hit checks the header, length and PNG
+integrity without decoding the pixels. Writes atomically replace complete
+entries and skip those larger than 64 MiB or the cache budget. Workers count
+existing files on the first write and share a running byte total. Replacing a
+damaged entry or exceeding the budget triggers a recount. If needed, the cache
+evicts the least recently used files until the total fits.
+
+Invalid entries and cache read failures fall back to source conversion. Cache
+write failures leave the decoded result usable. Generation diagnostics count
+hits, misses, writes, invalid entries and I/O errors. Extracted inputs must
+stay fixed for the duration of a build.
 Bump the `native-png-v1` recipe in `native.py` when conversion semantics change.
 
 One local Python 3.14 measurement across 12 real PVR textures (64/512/1024px,

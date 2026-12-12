@@ -14,9 +14,9 @@ from game_data.model_gen.converter.texture_cache import TextureCache
 from native_fixture import write_fixture
 
 
-def convert_shared(source, options, locks, cleanup_lock, start, results):
+def convert_shared(source, options, locks, shared_bytes, start, results):
     animations = AnimationCache(**options, locks=locks)
-    textures = TextureCache(source.parent/'textures', locks=locks, cleanup_lock=cleanup_lock)
+    textures = TextureCache(source.parent/'textures', locks=locks, shared_bytes=shared_bytes)
     start.wait(timeout=30)
     for _ in range(2):
         bundle = convert_native(source/'flag.rk', source/'flag.anim', source/'flag.csv', ['wave'],
@@ -35,7 +35,7 @@ class AnimationCaching(unittest.TestCase):
             ctx = multiprocessing.get_context('spawn')
             results = ctx.Queue()
             args = (root/'native', animations.worker_options(), [ctx.Lock(), ctx.Lock()],
-                    ctx.Lock(), ctx.Barrier(2), results)
+                    ctx.Value('q', -1), ctx.Barrier(2), results)
             workers = [ctx.Process(target=convert_shared, args=args) for _ in range(2)]
             for worker in workers:
                 worker.start()

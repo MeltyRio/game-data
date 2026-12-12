@@ -179,8 +179,9 @@ Discovery runs once. Jobs group entries by their declared RK and split large
 groups to keep workers busy. Standalone outfit discovery runs in the parent
 after it receives the mesh evidence. Each worker uses the existing animation
 and texture keys. A build shares locks selected by key, so another worker checks
-the disk entry after the first writer finishes. Eviction or unavailable caches
-can still require recomputation. Workers stage GLBs directly and return metadata.
+the disk entry after the first writer finishes. Workers share a byte counter
+for the texture cache and update it under the cleanup lock. Eviction or unavailable
+caches can still require recomputation. Workers stage GLBs directly and return metadata.
 The parent orders identities before assigning shared animation indices and
 publishes only after all workers finish. Per-worker decode and compilation times
 are summed and can exceed wall time. The private report records the worker count.

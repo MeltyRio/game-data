@@ -4,6 +4,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from math import ceil
 import multiprocessing
+from multiprocessing.sharedctypes import Synchronized
 import os
 import json
 from pathlib import Path
@@ -437,10 +438,10 @@ _worker: _Converter
 
 
 def _start_worker(inputs: _Inputs, animation_options: dict, texture_dir: Path, texture_bytes: int,
-                  locks: list, cleanup_lock: object) -> None:
+                  locks: list, shared_bytes: Synchronized) -> None:
     global _worker
     _worker = _Converter(inputs, AnimationCache(**animation_options, locks=locks),
-                         TextureCache(texture_dir, texture_bytes, locks=locks, cleanup_lock=cleanup_lock,
+                         TextureCache(texture_dir, texture_bytes, locks=locks, shared_bytes=shared_bytes,
                                       fixed_sources=True))
 
 
@@ -488,7 +489,7 @@ def _convert(converter: _Converter, identities: list[str],
     worker_inputs = replace(inputs, native_objects=_ModelObjects(inputs.native_objects))
     pool = ProcessPoolExecutor(max_workers=workers, mp_context=context, initializer=_start_worker,
                                initargs=(worker_inputs, animations.worker_options(), textures.directory,
-                                         textures.max_bytes, locks, context.Lock()))
+                                         textures.max_bytes, locks, context.Value('q', -1)))
     try:
         pending = {pool.submit(_convert_batch, batch) for batch in batches}
         for future in as_completed(pending):

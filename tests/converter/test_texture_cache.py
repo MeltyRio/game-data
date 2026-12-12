@@ -1,5 +1,7 @@
 """Encoded texture cache: persistent reuse, exact dependencies and safe recovery."""
 import io
+import multiprocessing
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,7 +67,6 @@ class TextureCacheTests(unittest.TestCase):
         first = self.read(cache, sources)
         stamp = self.source.stat()
         Image.new('RGBA', (3, 2), (90, 20, 30, 255)).save(self.source)
-        import os
         os.utime(self.source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         second = self.read(cache, sources)
         self.assertNotEqual(first[0], second[0])
@@ -100,19 +101,51 @@ class TextureCacheTests(unittest.TestCase):
         self.assertEqual(self.decodes, 4)
         self.assertEqual(cache.misses, 4)
 
+    def test_under_budget_writes_do_not_rescan_persisted_entries(self):
+        self.read(self.cache(), settings='previous-build')
+        cache = self.cache()
+        previous, = cache.directory.glob('*.pngcache')
+        with patch('os.stat', wraps=os.stat) as stats:
+            for setting in ('one', 'two', 'three'):
+                self.read(cache, settings=setting)
+        self.assertEqual(len(list(cache.directory.glob('*.pngcache'))), 4)
+        self.assertLessEqual(sum(call.args[0] == previous for call in stats.call_args_list), 1)
+
     def test_eviction_bounds_disk_bytes_and_evicts_oldest(self):
         cache = self.cache(max_bytes=400)
         self.read(cache)
-        first, = (self.root / 'cache').glob('*.pngcache')
-        for red in (80, 90, 100, 110):
+        first, = cache.directory.glob('*.pngcache')
+        # Some filesystems give all writes in a second the same modification time.
+        os.utime(first, (1, 1))
+        previous = {first}
+        for tick, red in enumerate((80, 90, 100, 110), start=2):
             Image.new('RGBA', (3, 2), (red, 20, 30, 255)).save(self.source)
             self.read(cache)
-        entries = list((self.root / 'cache').glob('*.pngcache'))
+            entries = set(cache.directory.glob('*.pngcache'))
+            newest, = entries - previous
+            os.utime(newest, (tick, tick))
+            previous = entries
         self.assertGreater(len(entries), 0)
         self.assertLessEqual(sum(path.stat().st_size for path in entries), 400)
         self.assertFalse(first.exists())
         self.assertEqual(self.read(self.cache(max_bytes=400))[1:], (3, 2))
         self.assertEqual(self.decodes, 5)
+
+    def test_workers_share_one_budget_across_writes_and_repairs(self):
+        self.read(self.cache(), settings='previous-build')
+        previous, = (self.root/'cache').glob('*.pngcache')
+        budget = 3 * previous.stat().st_size
+        shared = multiprocessing.get_context('spawn').Value('q', -1)
+        first, second = [self.cache(max_bytes=budget, shared_bytes=shared) for _ in range(2)]
+        self.read(first, settings='one')
+        previous.write_bytes(b'bad')
+        self.read(first, settings='previous-build')
+        self.read(second, settings='two')
+        self.assertEqual(len(list(first.directory.glob('*.pngcache'))), 3)
+        os.utime(previous, (1, 1))
+        self.read(first, settings='three')
+        self.assertFalse(previous.exists())
+        self.assertEqual(sum(p.stat().st_size for p in first.directory.glob('*.pngcache')), budget)
 
     def test_disabled_or_unwritable_cache_preserves_decode(self):
         cache = self.cache(max_bytes=0)
