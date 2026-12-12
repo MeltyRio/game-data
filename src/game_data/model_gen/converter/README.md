@@ -50,21 +50,21 @@ that provenance and all local paths.
 
 ## Existing ATP resource contract
 
-The catalogue contains a `models` object keyed by ATP identity. Ordinary
-bundles use `schemaVersion: 1`; a required native material UV clock uses version2.
-The surrounding generator also uses version2 for declared additional actors.
-An explicit, source-bound native interaction profile uses version3. Its caller
-supplies retained meshes, native eye indices, click/dizzy IDs, compiled events
+The catalogue contains a `models` object keyed by ATP identity. Standalone
+bundles use schema 1 for ordinary models, 2 for material UV clocks, 3 for
+basic interactions and 4 for event bindings, SubObject controls or a wardrobe.
+For native interactions the caller supplies retained meshes, native eye
+indices, click/dizzy IDs, compiled events
 and explicit source XML path approvals. The converter validates the retained
 indices and compares every compiled event to its parsed original record. Unknown
 or omitted events are errors. Hidden eye nodes remain outside all default scenes
 and are listed in `extras.atpInteractions.hiddenNodes`; consumers must attach
 these nodes to the default scene before rendering or releasing them. Animation
 GLBs contain only standard STEP channels and native interpolation samples.
-Both cached and uncached conversion emit `eventBinding: {version: 2, events: [...],
-visibility: [...]}` on catalogue animation references. The generator converts
-SubObject and EyeSet writes to `{meshName, times, values}` visibility curves:
-original mesh names, seconds (`frame / fps`), and booleans. A name can identify
+Cached and uncached conversion both put `eventBinding: {version: 2, events: [...],
+visibility: [...]}` on inline references for clips with events. The generator
+converts SubObject and EyeSet writes to `{meshName, times, values}` visibility
+curves with original mesh names, seconds (`frame / fps`) and booleans. A name can identify
 multiple submeshes; consumers apply its curve to every matching mesh node.
 Defaults and same-time writes follow native source order; later repeated values
 remain explicit.
@@ -73,11 +73,12 @@ ATP consumes the same curves for preview and client-side GLB export, without a
 frontend conversion or legacy embedded-event fallback.
 The normal pipeline supplies these low-level arguments automatically; users do
 not maintain per-character maps. See the [pipeline contract](../../../../docs/3d-resource-associations.md#native-interaction-profile).
-Normal generation emits schema 4 with an `animationAssets` table and per-model
-integer indices, deduplicating exact references including event bindings.
-Standalone bundles retain inline references with the same binding format.
-Older readers must reject the new version rather than show an incomplete scene. Each row has `path`, `sha256`, `bytes`, `rigKey` and `animations`.
-Animation rows also have `id`, `name` and `duration` in seconds. Paths are asset
+Normal generation packs inline references into the
+[schema 5 tables](../../../../docs/3d-resource-associations.md#animation-references).
+Each model's `animations` list indexes `animationBindings`, which associate
+shared clips, events and visibility samples with the model's mesh names.
+Model and clip references contain `path`, `sha256`, `bytes` and `rigKey`.
+Clips also have `id`, `name` and `duration` in seconds. Paths are asset
 keys resolved by ATP's existing `createAssetUrl`. Normal generation uses
 `models/3d/<ObjectID>.glb` for the current model and
 `models/3d/anim/<animation-sha256>/<native-clip-name>.glb` for animations. The animation
@@ -309,10 +310,10 @@ missing stage or a different algorithm, the model keeps its ordinary UV path.
 A change in deformation support refreshes the model digest. Independent texture
 and skeletal animation caches remain reusable.
 
-Clock metadata is also retained in private `provenance.material_uv_clock`. A
-clock-bearing bundle uses catalogue schema2 so a previous client cannot silently
-freeze required animation. This is a basic preview material contract, not an
-implementation of tasks, crystal effects, arbitrary native uniforms or shaders.
+Clock metadata is also retained in private `provenance.material_uv_clock`.
+Bundles with a required clock use schema 2 or later. This material profile
+covers basic previews and excludes tasks, crystal effects, arbitrary native
+uniforms and shaders.
 
 ## Tests and limits
 
@@ -374,8 +375,8 @@ raw quaternion for each declared frame and joint.
 
 ## Optional owner wardrobe
 
-Schema 4 pony rows may include `wardrobe: {path, sha256, bytes, rigKey}`: one
-additional, content-addressed GLB at `models/3d/<ObjectID>_wardrobe_<sha256>.glb`. The
+Pony rows in schemas 4 and 5 may include `wardrobe: {path, sha256, bytes, rigKey}`.
+This references one additional GLB at `models/3d/<ObjectID>_wardrobe_<sha256>.glb`. The
 viewer requests it only when opening that owner's wardrobe. Ordinary pony and
 complete-outfit GLBs keep their current bytes and independent animation refs.
 The optional asset uses the owner's exact rig, inverse binds and rest pose;

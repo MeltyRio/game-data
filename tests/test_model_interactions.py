@@ -12,6 +12,7 @@ from native_fixture import write_fixture, write_native_tables
 from game_data.model_gen.interactions import InteractionError, prepare_interactions
 from game_data.model_gen.selection import select_native_view
 from game_data.model_gen import generate_models
+from game_data.model_catalogue import animation_assets, resolve_animation
 from game_data.model_gen.converter.native import NativeInputError, _verify_event_source
 
 
@@ -311,15 +312,16 @@ class NormalPipeline(unittest.TestCase):
 
     def catalogue(self):
         catalogue = json.loads((self.dist/'models_3d.json').read_text())
+        assets = animation_assets(catalogue)
         for model in catalogue['models'].values():
-            model['animations'] = [catalogue['animationAssets'][index] for index in model['animations']]
+            model['animations'] = [resolve_animation(index, assets) for index in model['animations']]
         return catalogue
 
     def test_normal_generation_retains_hidden_meshes_and_source_events(self):
         report = generate_models(self.objects, self.raw, self.dist, self.root/'report.json', campaign={})
         self.assertEqual(report['models']['flag.rk']['meshes'], self.names)
         catalogue = self.catalogue()
-        self.assertEqual(catalogue['schemaVersion'], 4)
+        self.assertEqual(catalogue['schemaVersion'], 5)
         model = catalogue['models']['Synthetic_Flag']
         self.assertEqual(model['path'], 'models/3d/Synthetic_Flag.glb')
         self.assertEqual(model['interactions'], {'version': 1, 'clickAnimations': ['wave']})

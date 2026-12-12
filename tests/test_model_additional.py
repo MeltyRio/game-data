@@ -64,7 +64,7 @@ class AdditionalGeneration(unittest.TestCase):
     def test_normal_generation_keeps_two_independent_rigs_and_native_queue_order(self):
         self.prepare()
         report = self.generate(public_identities={'Synthetic_Flag'})
-        self.assertEqual(self.catalogue()['schemaVersion'], 4)
+        self.assertEqual(self.catalogue()['schemaVersion'], 5)
         row = self.catalogue()['models']['Synthetic_Flag']
         self.assert_scene_closed(row)
         child = row['additionalActor']

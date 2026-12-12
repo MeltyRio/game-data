@@ -127,16 +127,11 @@ additionalActor: {
 }
 ```
 
-The nested model's animation rig keys match that model, not its parent. There
-are no nested children. Normal generation uses `schemaVersion: 4` with a shared
-`animationAssets` table. Parent and child animation lists contain indices into
-that table; resolving them preserves the child's original CSV queue order.
-Legacy inline `AnimationRef` entries remain readable. Direct exports use schema
-1 for ordinary models, schema 2 for additional actors or material UV clocks,
-and schema 3 for the earlier PonyBook interaction profile. Schema 4 is required
-for the shared table or separate event bindings/SubObject controls, so older
-clients reject these catalogues instead of silently omitting behavior. The child
-retains the same strict independent controller described here.
+The child's animations match its own rig. There are no nested children.
+In [schema 5](3d-resource-associations.md#animation-references), parent and
+child each list indices into `animationBindings`. The child's list preserves
+its original CSV queue order. Older catalogues may use inline `AnimationRef`
+entries or schema 4 indices into `animationAssets`.
 
 Both parent and child bundles must finish successfully, and all their asset keys
 must validate before any scene files are staged. Shared child bundles

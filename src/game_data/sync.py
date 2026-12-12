@@ -1,3 +1,4 @@
+from collections.abc import KeysView
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import io
@@ -25,7 +26,7 @@ from .data_types.GameDataTypes import (
 from .console import COLUMNS, console, track
 from .s3 import get_s3_client
 from .utils import json_dumps_compact
-from .model_catalogue import animation_assets, resolve_animation
+from .model_catalogue import animation_tables, check_event_binding, resolve_animation
 from .model_paths import is_asset_path, asset_path_matches, model_path, safe_asset_name
 
 if TYPE_CHECKING:
@@ -191,10 +192,10 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
         raise ValueError('Non-finite value in 3D catalogue: ' + value)
     catalogue = json.loads(data, parse_constant=invalid_constant)
     if (not isinstance(catalogue, dict) or type(catalogue.get('schemaVersion')) is not int
-            or catalogue['schemaVersion'] not in (1, 2, 3, 4) or not isinstance(catalogue.get('models'), dict)):
+            or catalogue['schemaVersion'] not in (1, 2, 3, 4, 5) or not isinstance(catalogue.get('models'), dict)):
         raise ValueError('Unsupported 3D catalogue')
-    shared_animations = animation_assets(catalogue)
-    checked_animation_rows: set[int] = set()
+    clips, bindings = animation_tables(catalogue)
+    checked_clips: set[int] = set()
     assets: dict[str, ModelUploadAsset] = {}
     def asset(ref: object, name: str | None = None, *, fixed_model: bool = False, wardrobe: bool = False,
               rigged: bool = True) -> None:
@@ -220,11 +221,36 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
             if path.stat().st_size != size:
                 raise ValueError('3D dependency size mismatch: ' + key)
             assets[key] = value
+
+    def checked_clip(reference: object) -> dict:
+        if type(reference) is int and bindings is not None:
+            if not 0 <= reference < len(bindings):
+                raise ValueError('Invalid animation binding index')
+            reference = bindings[reference][0]
+            animation = clips[reference]
+        else:
+            animation = resolve_animation(reference, clips)
+        if type(reference) is int:
+            if reference in checked_clips:
+                return animation
+            checked_clips.add(reference)
+
+        name, label, duration = animation.get('id'), animation.get('name'), animation.get('duration')
+        if (not isinstance(name, str) or not name or not isinstance(label, str) or not label
+                or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):
+            raise ValueError('Invalid or incompatible 3D animation')
+        asset(animation, name)
+        if 'eventBinding' in animation:
+            if catalogue['schemaVersion'] < 4:
+                raise ValueError('Invalid native animation event binding')
+            check_event_binding(animation['eventBinding'])
+        return animation
+
     def actor(model: dict, *, identity: str | None = None, require_playable: bool = False) -> None:
         asset(model, identity, fixed_model=identity is not None)
         if 'wardrobe' in model:
             wardrobe = model['wardrobe']
-            if (catalogue['schemaVersion'] != 4 or not isinstance(wardrobe, dict)
+            if (catalogue['schemaVersion'] < 4 or not isinstance(wardrobe, dict)
                     or wardrobe.get('rigKey') != model['rigKey']):
                 raise ValueError('Invalid or incompatible wardrobe asset')
             asset(wardrobe, identity, wardrobe=True)
@@ -233,59 +259,18 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
             raise ValueError('Invalid 3D animation list')
         ids = set()
         for reference in animations:
-            animation = resolve_animation(reference, shared_animations)
-            name, label, duration = animation.get('id'), animation.get('name'), animation.get('duration')
-            if (not isinstance(name, str) or not name or name in ids
-                    or not isinstance(label, str) or not label
-                    or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0
-                    or (require_playable and duration == 0)
-                    or animation.get('rigKey') != model['rigKey']):
+            animation = checked_clip(reference)
+            name = animation['id']
+            if (name in ids or animation['rigKey'] != model['rigKey']
+                    or (require_playable and animation['duration'] == 0)):
                 raise ValueError('Invalid or incompatible 3D animation')
             ids.add(name)
-            # Compatibility and duplicate IDs belong to each actor. The asset
-            # and its native events belong to the shared catalogue row.
-            if type(reference) is int:
-                if reference in checked_animation_rows:
-                    continue
-                checked_animation_rows.add(reference)
-            asset(animation, name)
-            if 'eventBinding' in animation:
-                binding = animation['eventBinding']
-                if (catalogue['schemaVersion'] != 4 or not isinstance(binding, dict)
-                        or type(binding.get('version')) is not int
-                        or binding['version'] != 2 or not isinstance(binding['events'], list)
-                        or not isinstance(binding['visibility'], list)):
-                    raise ValueError('Invalid native animation event binding')
-                previous = -1
-                for event in binding['events']:
-                    if not isinstance(event, dict) or type(event.get('frame')) is not int or event['frame'] < previous or event['frame'] < 0:
-                        raise ValueError('Invalid native event frame')
-                    previous = event['frame']
-                    kind = event.get('type')
-                    if kind == 'EyeSet':
-                        valid = (event.get('state') in ('Open', 'Closed', 'Happy', 'Frown', 'None')
-                                 and type(event.get('enableBlink')) is bool)
-                    elif kind == 'Emitter':
-                        valid = isinstance(event.get('effect'), str) and bool(event['effect'])
-                    else:
-                        valid = False
-                    if not valid:
-                        raise ValueError('Invalid native animation event')
-                for curve in binding['visibility']:
-                    if (not isinstance(curve, dict) or not isinstance(curve.get('meshName'), str) or not curve['meshName']
-                            or not isinstance(curve.get('times'), list) or not isinstance(curve.get('values'), list)
-                            or not curve['times'] or len(curve['times']) != len(curve['values'])
-                            or curve['times'][0] != 0
-                            or any(type(time) not in (int, float) or not math.isfinite(time) for time in curve['times'])
-                            or any(a >= b for a, b in zip(curve['times'], curve['times'][1:]))
-                            or any(type(value) is not bool for value in curve['values'])):
-                        raise ValueError('Invalid native visibility curve')
         if 'motionRoot' in model and (type(model['motionRoot']) is not int
                                       or not 0 <= model['motionRoot'] <= 9007199254740991):
             raise ValueError('Invalid native motion root ordinal')
         if 'princessReward' in model:
             reward = model['princessReward']
-            if (catalogue['schemaVersion'] != 4 or not isinstance(reward, dict)
+            if (catalogue['schemaVersion'] < 4 or not isinstance(reward, dict)
                     or not isinstance(reward.get('animation'), str) or reward['animation'] not in ids
                     or type(reward.get('frame')) is not int or not 0 <= reward['frame'] <= 9007199254740991
                     or type(reward.get('modelScale')) not in (int, float)
@@ -299,7 +284,7 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
                 raise ValueError('Invalid preferred animation list')
         if 'interactions' in model:
             profile = model['interactions']
-            if (catalogue['schemaVersion'] not in (3, 4) or not isinstance(profile, dict)
+            if (catalogue['schemaVersion'] < 3 or not isinstance(profile, dict)
                     or type(profile.get('version')) is not int or profile['version'] != 1
                     or not isinstance(profile.get('clickAnimations'), list)
                     or any(not isinstance(name, str) or name not in ids for name in profile['clickAnimations'])
@@ -343,7 +328,7 @@ def prepare_model_upload(dist_folder: Path) -> tuple[bytes | None, dict[str, Mod
             raise ValueError('Invalid 3D model identity')
         actor(model, identity=identity)
         if 'additionalActor' in model:
-            if catalogue['schemaVersion'] not in (2, 3, 4):
+            if catalogue['schemaVersion'] < 2:
                 raise ValueError('3D additional actors require catalogue schema 2')
             additional_actor(model['additionalActor'])
     return data, assets
@@ -354,7 +339,7 @@ def upload_model_asset(client: 'S3Client', bucket: str, dist_folder: Path, key: 
                        cache_control=ref['cache_control'], strict=True, expected_sha256=ref['sha256'])
 
 
-def sync(dist_folder: str | Path, bucket: str) -> None:
+def sync(dist_folder: str | Path, bucket: str) -> KeysView[str]:
     dist_folder = Path(dist_folder)
     model_catalogue, model_assets = prepare_model_upload(dist_folder)
     generate_diff(dist_folder, bucket)
@@ -435,6 +420,7 @@ def sync(dist_folder: str | Path, bucket: str) -> None:
         ContentType = 'application/json',
         CacheControl = 'no-cache',
     )
+    return model_assets.keys()
 
 
 """

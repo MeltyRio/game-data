@@ -395,13 +395,13 @@ def build_cdn(
 
     if upload and s3_client and BUCKET:
         if success:
-            sync(
+            model_paths = sync(
                 dist_folder = dist_dir,
                 bucket = BUCKET,
             )
 
             if model_cache is not None:
-                model_cache.publish_remote(dist_dir/'models_3d.json')
+                model_cache.publish_remote(model_paths)
 
             s3_client.copy_object(
                 Bucket = BUCKET,

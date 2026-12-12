@@ -217,10 +217,8 @@ class AnimationCaching(unittest.TestCase):
             ref, data = first.compile(native, row, rig, named=True)
             self.assertEqual(bucket.writes, [], 'conversion never uploads assets or publishes its index')
             bucket.objects[ref['path']] = data  # successful ordinary sync
-            catalogue_path = root/'catalogue.json'
-            catalogue_path.write_text(json.dumps({'models': {'Synthetic': {'animations': [ref]}}}))
             first.records['not-published'] = {'key': 'not-published', 'asset': {**ref, 'path': 'models/3d/missing.glb'}}
-            first.publish_remote(catalogue_path)
+            first.publish_remote(bucket.objects.keys())
             self.assertNotIn('not-published', json.loads(bucket.objects[INDEX_KEY])['entries'])
             self.assertEqual(bucket.writes, [INDEX_KEY])
             warm = AnimationCache(root/'fresh')

@@ -1,6 +1,6 @@
 """Reusable skeletal GLBs; model-specific event bindings are not cached here."""
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from contextlib import nullcontext
 import hashlib
 from importlib import metadata
@@ -17,7 +17,6 @@ import numpy as np
 from .core import Rig, clip_from_native
 from .gltf import animation_glb
 from .native_animation import NativeAnimation, NativeClip, read_animation
-from ...model_catalogue import animation_assets, resolve_animation
 from ...model_paths import animation_path, asset_path_matches
 
 if TYPE_CHECKING:
@@ -118,15 +117,10 @@ class AnimationCache:
             # An optional optimization must not prevent native conversion.
             self._error('Animation cache unavailable; converting locally', error)
 
-    def publish_remote(self, catalogue_path: Path) -> None:
+    def publish_remote(self, paths: Set[str]) -> None:
         """Call only after normal sync has uploaded the referenced GLBs."""
         if self.client is not None and self.bucket:
             try:
-                catalogue = json.loads(catalogue_path.read_text())
-                actors = list(catalogue['models'].values())
-                actors += [actor['additionalActor']['model'] for actor in list(actors) if 'additionalActor' in actor]
-                shared = animation_assets(catalogue)
-                paths = {resolve_animation(clip, shared)['path'] for actor in actors for clip in actor['animations']}
                 entries = {key: record for key, record in self.records.items()
                            if isinstance(record, dict) and isinstance(record.get('asset'), dict)
                            and record['asset'].get('path') in paths}

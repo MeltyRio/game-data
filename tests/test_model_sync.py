@@ -22,7 +22,7 @@ from rich.progress import Progress as RichProgress
 
 from bootstrap import ROOT
 from game_data.console import track
-from game_data.model_catalogue import compact_animations, animation_assets, resolve_animation
+from game_data.model_catalogue import animation_assets, animation_tables, check_event_binding, compact_animations, resolve_animation
 from game_data.model_paths import asset_digest, asset_path, animation_path, is_asset_path, asset_path_matches, model_path, safe_asset_name
 
 
@@ -91,7 +91,8 @@ def load_sync(client):
     names = {'upload_file', 'upload_single_file', 'prepare_model_upload', 'upload_model_asset', 'sync'}
     functions = [item for item in source.body if isinstance(item, ast.FunctionDef) and item.name in names]
     assert len(functions) == len(names)
-    context = {'animation_assets': animation_assets, 'resolve_animation': resolve_animation, 'safe_asset_name': safe_asset_name, 'is_asset_path': is_asset_path, 'model_path': model_path, 'asset_path_matches': asset_path_matches, 'hashlib': hashlib, 'json': json, 'math': math, 'mimetypes': mimetypes,
+    context = {'animation_tables': animation_tables, 'check_event_binding': check_event_binding,
+        'resolve_animation': resolve_animation, 'safe_asset_name': safe_asset_name, 'is_asset_path': is_asset_path, 'model_path': model_path, 'asset_path_matches': asset_path_matches, 'hashlib': hashlib, 'json': json, 'math': math, 'mimetypes': mimetypes,
         'Path': Path, 're': re, 'Literal': Literal, 'ThreadPoolExecutor': ThreadPoolExecutor,
         'as_completed': as_completed, 'Progress': Progress, 'track': track, 'MAX_WORKERS': 3,
         'HEADERS_TO_CHECK': ['CacheControl', 'ContentType'], 'COLUMNS': [],
@@ -190,6 +191,73 @@ class ModelSync(unittest.TestCase):
             self.assertEqual(writes.count(ref['path']), 1)
             self.assertLess(writes.index(ref['path']), writes.index('models_3d.json'))
 
+    def test_different_mesh_targets_share_clip_events_and_visibility_samples(self):
+        events = [{'type': 'EyeSet', 'frame': 0, 'state': 'Open', 'enableBlink': True}]
+        curve = {'times': [0, .5], 'values': [False, True]}
+        for name in ['Apple', 'Pear']:
+            model = copy.deepcopy(self.model)
+            model['animations'][0]['eventBinding'] = {
+                'version': 2, 'events': events, 'visibility': [{'meshName': name, **curve}]}
+            self.catalogue['models'][name] = model
+        wire = compact_animations(self.catalogue)
+        self.assertEqual(wire['schemaVersion'], 5)
+        self.assertEqual(wire['animationAssets'], [self.animation])
+        self.assertEqual(wire['animationEvents'], [{'version': 2, 'events': events}])
+        self.assertEqual(wire['visibilityCurves'], [curve])
+        table = animation_assets(json.loads(json.dumps(wire)))
+        for name, model in self.catalogue['models'].items():
+            index, = wire['models'][name]['animations']
+            self.assertEqual(resolve_animation(index, table), model['animations'][0])
+
+        self.catalogue = wire
+        self.save_catalogue()
+        matches = Mock(wraps=asset_path_matches)
+        with patch.dict(self.code, asset_path_matches=matches):
+            _, assets = self.code['prepare_model_upload'](self.dist)
+        self.assertIn(self.animation['path'], assets)
+        self.assertEqual(sum(call.args[0] == self.animation['path'] for call in matches.call_args_list), 1)
+
+    def test_preflight_validates_shared_and_inline_events_and_curves(self):
+        events = [{'type': 'EyeSet', 'frame': 0, 'state': 'Open', 'enableBlink': True}]
+        curve = {'meshName': 'wings', 'times': [0, .5], 'values': [False, True]}
+        self.animation['eventBinding'] = {'version': 2, 'events': events, 'visibility': [curve]}
+        inline = {'schemaVersion': 4, 'models': self.catalogue['models']}
+        shared = {'schemaVersion': 4, 'models': {'Pony_Test': {**self.model, 'animations': [0]}},
+                  'animationAssets': [self.animation]}
+        compact = compact_animations(inline)
+        for wire in (inline, shared, compact):
+            self.catalogue = wire
+            self.save_catalogue()
+            self.code['prepare_model_upload'](self.dist)
+            event = compact['animationEvents'][0]['events'][0] if wire is compact else events[0]
+            samples = compact['visibilityCurves'][0] if wire is compact else curve
+            for entry, bad in ((event, {'frame': -1}), (samples, {'times': [0, 0]})):
+                with self.subTest(version=wire['schemaVersion'], bad=bad), patch.dict(entry, bad):
+                    self.save_catalogue()
+                    with self.assertRaisesRegex(ValueError, 'native event frame|visibility curve'):
+                        self.run_sync()
+        self.assertEqual(self.client.calls, [])
+
+    def test_preflight_ignores_unused_clips_and_samples(self):
+        omitted = self.write_asset(glb('unused clip'))
+        self.catalogue = compact_animations(self.catalogue)
+        self.catalogue['animationAssets'].append({**self.animation, **omitted})
+        self.catalogue['animationBindings'].append([1])
+        self.catalogue['visibilityCurves'].append({'times': [], 'values': []})
+        (self.dist/omitted['path']).unlink()
+        self.save_catalogue()
+        self.assertNotIn(omitted['path'], self.run_sync())
+
+    def test_invalid_shared_visibility_index_fails_before_upload(self):
+        self.animation['eventBinding'] = {'version': 2, 'events': [], 'visibility': [
+            {'meshName': 'prop', 'times': [0], 'values': [False]}]}
+        self.catalogue = compact_animations(self.catalogue)
+        self.catalogue['visibilityCurves'] = []
+        self.save_catalogue()
+        with self.assertRaises(ValueError):
+            self.run_sync()
+        self.assertEqual(self.client.calls, [])
+
     def test_reward_shares_a_rig_independent_asset_between_actors(self):
         reward = self.write_asset(glb('shared reward textures'))
         reward.pop('rigKey')
@@ -260,7 +328,8 @@ class ModelSync(unittest.TestCase):
         self.assertEqual(self.client.objects[self.bucket, 'manifest.json']['Body'], b'old manifest')
 
     def test_binary_catalogue_manifest_order_and_actual_bucket(self):
-        self.run_sync()
+        paths = self.run_sync()
+        self.assertEqual(paths, {self.model['path'], self.animation['path']})
         writes = self.writes()
         self.assertLess(writes.index(self.model['path']), writes.index('models_3d.json'))
         self.assertLess(writes.index(self.animation['path']), writes.index('models_3d.json'))

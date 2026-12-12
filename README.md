@@ -120,7 +120,8 @@ option can restore animation entries from the configured S3 bucket; its cache
 index is saved only after normal sync succeeds. Offline builds need no bucket.
 These caches are disposable and do not establish native resource associations.
 
-The catalogue uses schema 4: a shared animation-reference table, per-model
-selections and native visibility event bindings.
-The [ATP viewer](https://github.com/all-the-ponies/all-the-ponies/pull/35)
-reads this format. Models use fixed Object ID URLs.
+The [schema 5 catalogue](docs/3d-resource-associations.md#animation-references)
+shares animation assets, events and visibility curves across models. Each
+model keeps its own mesh targets and clip order. The
+[ATP viewer](https://github.com/all-the-ponies/all-the-ponies/pull/35)
+resolves these bindings. Main models keep their fixed Object ID URLs.

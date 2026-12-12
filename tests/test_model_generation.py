@@ -170,7 +170,7 @@ class ModelGeneration(unittest.TestCase):
         self.assertEqual(cache.stats['compiled'], len(seed.records) - 1)
         self.assert_closed()
         parent.put_object.assert_not_called()
-        cache.publish_remote(self.dist/'models_3d.json')
+        cache.publish_remote({path.relative_to(self.dist).as_posix() for path in self.dist.rglob('*.glb')})
         self.assertEqual(json.loads(parent.put_object.call_args.kwargs['Body'])['entries'], seed.records)
 
     def test_selected_models_reuse_unchanged_rk_and_texture_fingerprint(self):
@@ -519,9 +519,10 @@ class ModelGeneration(unittest.TestCase):
         self.objects = write_native_tables(self.native, declarations)
         report = self.generate()
         wire = json.loads((self.dist/'models_3d.json').read_text())
-        self.assertEqual(wire['schemaVersion'], 4)
+        self.assertEqual(wire['schemaVersion'], 5)
         # The manifest hashes the serialized catalogue, including key order.
-        self.assertEqual(list(wire), ['schemaVersion', 'models', 'animationAssets'])
+        self.assertEqual(list(wire), ['schemaVersion', 'models', 'animationAssets',
+                                      'animationEvents', 'visibilityCurves', 'animationBindings'])
         self.assertIsInstance(wire['animationAssets'], list)
         self.assertTrue(wire['animationAssets'])
         self.assertTrue(all(isinstance(ref, dict) for ref in wire['animationAssets']))
