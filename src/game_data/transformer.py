@@ -1,6 +1,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from glob import glob
+from itertools import chain
 import json
 import math
 import os
@@ -30,7 +31,7 @@ from luna_kit.typings import (
 from luna_kit.typings.defaultGameCampaign import MazeData as GameData_MazeData
 from luna_kit.xml import parse_xml
 
-from .console import console, track, COLUMNS
+from .console import COLUMNS, console, track
 from .crop import crop_image
 from .data_types import GameData
 from .data_types import GameDataTypes
@@ -1078,6 +1079,18 @@ class Transformer:
             except Exception as e:
                 e.add_note(f'Token: {token.id}')
                 console.print_exception()
+        
+        for item in chain[ShopItem](*(category.values() for category in self.gameObjectData.shopdata.values())):
+            token_id = item.get('TaskTokenID')
+            if not token_id:
+                continue
+
+            if token_id not in self.game_data.game_objects.token.objects:
+                console.print(f'[yellow]{item.id} costs nonexistent token {token_id}[/]')
+                continue
+            
+            self.game_data.game_objects.token.objects[token_id].items.append(item.id)
+        
 
     def get_category_consumable(self):
         consumables = self.game_data.game_objects.consumable.objects

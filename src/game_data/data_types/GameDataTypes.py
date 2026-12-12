@@ -148,6 +148,7 @@ class TokenType(GenericObjectType):
     unlimited: bool = False
     no_reset: bool = False
     special: int = 0
+    items: list[GameObjectId] = Field(default_factory=list)
 
 
 class AvatarType(GenericObjectType):
