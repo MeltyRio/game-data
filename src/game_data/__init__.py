@@ -1,6 +1,7 @@
 # PYTHON_ARGCOMPLETE_OK
 
 from argparse import ArgumentParser
+from functools import partial
 import io
 import json
 import mimetypes
@@ -15,6 +16,7 @@ import argcomplete
 from botocore.exceptions import ClientError
 
 from luna_kit.api import API, Version
+from luna_kit.gameobjectdata import GameObjectData
 from luna_kit.typings import DLCManifest
 
 from .data_types import GameData
@@ -26,6 +28,8 @@ from .downloader import download
 from .env import GAME_DATA_ENV_VAR, is_dev, load_env, set_mode
 from .extractor import extract
 from .image_gen import generate_images
+from .model_gen import generate_models
+from .model_gen.converter.animation_cache import AnimationCache
 from .notify import Notifier
 from .s3 import DEFAULT_BUCKET, get_s3_client
 from .sync import sync, upload_file
@@ -81,7 +85,8 @@ def build_cdn(
     skip: list[str] | None = None,
     ffdec: str = 'ffdec',
     force: bool = False,
-):
+    model_workers: int | None = None,
+) -> bool | None:
     BUCKET = os.environ.get('S3_BUCKET')
     PRIVATE_BUCKET = os.environ.get('PRIVATE_S3_BUCKET')
 
@@ -104,6 +109,7 @@ def build_cdn(
     notifier = Notifier()
 
     success: bool = True
+    model_cache = None
 
     aes_keys: list[bytes] = []
 
@@ -324,6 +330,8 @@ def build_cdn(
             console.print_exception()
             console.print('[red]Failed to extract files[/]')
             success = False
+            if 'model_gen' not in skip:
+                return False
 
         console.line()
 
@@ -348,16 +356,52 @@ def build_cdn(
         else:
             game_data = GameData.load(dist_dir)
 
+        if game_data and 'model_gen' not in skip:
+            console.print('Generating supported 3D models and animations')
+            if 'transform' not in skip:
+                native_objects = transformer.gameObjectData
+                campaign = transformer.defaultGameCampaign
+            else:
+                native_objects = GameObjectData(
+                    extracted_dir/'gameobjectdata.xml',
+                    extracted_dir/'shopdata.xml',
+                    extracted_dir/'gameobjectcategorydata.xml',
+                )
+                with (extracted_dir/'defaultGameCampaign.json').open(encoding='utf-8') as file:
+                    campaign = json.load(file)
+            public_identities = {
+                identity
+                for name in ('pony', 'pet', 'costume')
+                for identity in getattr(game_data.game_objects, name).objects
+            }
+            model_cache = AnimationCache(raw_dir/'model-cache/animations')
+            if s3_client and BUCKET:
+                # Workers only read existing assets. The parent owns bucket setup and publication.
+                model_cache.load_remote(s3_client, BUCKET, worker_client_factory=partial(get_s3_client, bucket=''))
+            report = generate_models(
+                native_objects, extracted_dir, dist_dir, raw_dir/'model-associations.json',
+                campaign=campaign, public_identities=public_identities,
+                outfit_owners={identity: costume.pony
+                               for identity, costume in game_data.game_objects.costume.objects.items()
+                               if costume.pony},
+                animation_cache=model_cache,
+                workers=model_workers,
+            )
+            console.print(report['summary'])
+
         if game_data and 'image_gen' not in skip:
             console.print('Generating images')
             generate_images(game_data, dist_dir)
 
     if upload and s3_client and BUCKET:
         if success:
-            sync(
+            model_paths = sync(
                 dist_folder = dist_dir,
                 bucket = BUCKET,
             )
+
+            if model_cache is not None:
+                model_cache.publish_remote(model_paths)
 
             s3_client.copy_object(
                 Bucket = BUCKET,
@@ -439,9 +483,15 @@ def create_argparser():
         '--skip',
         dest = 'skip',
         nargs = '+',
-        choices = ['download', 'extract', 'transform', 'image_gen'],
+        choices = ['download', 'extract', 'transform', 'model_gen', 'image_gen'],
         help = 'Skip action',
         default = [],
+    )
+
+    build.add_argument(
+        '--model-workers',
+        type=int,
+        help='Number of parallel 3D conversion processes (automatic by default, 1 for serial).',
     )
 
     build.add_argument(
@@ -486,6 +536,8 @@ def main() -> bool | None:
     argparser = create_argparser()
 
     args = argparser.parse_args()
+    if args.command == 'build' and args.model_workers is not None and args.model_workers < 1:
+        argparser.error('--model-workers must be positive')
 
     if args.env:
         set_mode(prod = args.env == 'prod')
@@ -506,6 +558,7 @@ def main() -> bool | None:
                 skip = args.skip,
                 ffdec = args.ffdec,
                 force = args.force,
+                model_workers = args.model_workers,
             )
     
             peak_memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
