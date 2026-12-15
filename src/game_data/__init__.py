@@ -7,8 +7,8 @@ import json
 import mimetypes
 import os
 from pathlib import Path
-import resource
 import shutil
+import sys
 from time import perf_counter
 
 from PIL import Image
@@ -74,6 +74,57 @@ def compare_versions(version: str, other: str) -> int:
         return 0
 
     return 1 if parsed > parsed_other else -1
+
+
+def _peak_memory_mb() -> float | None:
+    """Return peak process memory usage in MB, if available."""
+    try:
+        import resource
+    except ImportError:
+        resource = None
+
+    if resource is not None:
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        peak = usage.ru_maxrss
+        # macOS reports bytes; Linux reports KiB.
+        if sys.platform == 'darwin':
+            return peak / (1024 * 1024)
+        return peak / 1024
+
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ('cb', wintypes.DWORD),
+                    ('PageFaultCount', wintypes.DWORD),
+                    ('PeakWorkingSetSize', ctypes.c_size_t),
+                    ('WorkingSetSize', ctypes.c_size_t),
+                    ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
+                    ('PagefileUsage', ctypes.c_size_t),
+                    ('PeakPagefileUsage', ctypes.c_size_t),
+                ]
+
+            counters = PROCESS_MEMORY_COUNTERS()
+            counters.cb = ctypes.sizeof(counters)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return counters.PeakWorkingSetSize / (1024 * 1024)
+        except Exception:
+            return None
+
+    return None
+
+
+def _log_peak_memory() -> None:
+    peak_memory = _peak_memory_mb()
+    if peak_memory is not None:
+        console.log(f'Peak memory usage: {peak_memory:.2f} MB')
 
 
 def build_cdn(
@@ -419,6 +470,7 @@ def build_cdn(
             )
     
     console.log(f'Time: {(perf_counter() - start_time) / 60:.2f}m')
+    _log_peak_memory()
 
     return success
     
@@ -560,9 +612,6 @@ def main() -> bool | None:
                 force = args.force,
                 model_workers = args.model_workers,
             )
-    
-            peak_memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-            console.log(f"Peak Memory Usage: {peak_memory:.2f} MB")
 
         case 'upload':
             BUCKET = os.environ.get('S3_BUCKET')
@@ -602,4 +651,4 @@ def main() -> bool | None:
             )
 
             console.print('[green]Uploaded![/]')
-            
+            _log_peak_memory()
